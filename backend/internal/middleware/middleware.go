@@ -21,11 +21,32 @@ const (
 func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rid := c.GetHeader(HeaderRequestID)
-		if rid == "" {
+		if rid == "" || len(rid) > 64 {
 			rid = uuid.NewString()
 		}
 		c.Set("requestID", rid)
 		c.Header(HeaderRequestID, rid)
+		c.Next()
+	}
+}
+
+// MaxBodyBytes membatasi ukuran body HTTP untuk mencegah memory exhaustion DoS.
+func MaxBodyBytes(maxBytes int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		}
+		c.Next()
+	}
+}
+
+// SecurityHeaders menambahkan header keamanan standar pada setiap response API.
+func SecurityHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Header("Cache-Control", "no-store")
 		c.Next()
 	}
 }

@@ -1,0 +1,186 @@
+services:
+  waf:
+    image: nginx:1.27-alpine
+    container_name: sawer-waf
+    restart: unless-stopped
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      nextjs:
+        condition: service_started
+      api:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d:rw,noexec,nosuid,size=4m
+      - /var/cache/nginx:rw,noexec,nosuid,size=32m
+      - /var/run:rw,noexec,nosuid,size=8m
+      - /tmp:rw,noexec,nosuid,size=16m
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          pids: 128
+        reservations:
+          memory: 32M
+    networks:
+      - docker_edge_net
+      - sawer_app_net
+
+  nextjs:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://tipchain.lostmedia.pro}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://tipchain.lostmedia.pro/api}
+        API_INTERNAL_URL: http://sawer-api:8080/api
+    container_name: sawer-nextjs
+    restart: unless-stopped
+    # Principle of Least Privilege: DO NOT mount full .env into frontend!
+    # Frontend NEVER receives DATABASE_URL, POSTGRES_PASSWORD, or PLISIO_API_KEY.
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NODE_OPTIONS: "--max-old-space-size=384"
+      API_INTERNAL_URL: http://sawer-api:8080/api
+      AUTH_URL: ${AUTH_URL:?AUTH_URL is required}
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+      AUTH_TRUST_HOST: "true"
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID is required}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET is required}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN is required}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://tipchain.lostmedia.pro}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://tipchain.lostmedia.pro/api}
+      NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME: ${NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /app/.next/cache:rw,noexec,nosuid,size=64m
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 256
+        reservations:
+          memory: 128M
+    networks:
+      - sawer_app_net
+
+  api:
+    build:
+      context: ./backend
+    container_name: sawer-api
+    restart: unless-stopped
+    # Principle of Least Privilege: only inject backend-specific variables
+    environment:
+      APP_ENV: production
+      PORT: 8080
+      GOMEMLIMIT: 300MiB
+      GOGC: 80
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sawer_prod}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@sawer-postgres:5432/${POSTGRES_DB:-mediashare}?sslmode=disable
+      PLISIO_API_KEY: ${PLISIO_API_KEY:?PLISIO_API_KEY is required}
+      PLISIO_PRODUCTION: ${PLISIO_PRODUCTION:-true}
+      PLISIO_WEBHOOK_BASE_URL: ${PLISIO_WEBHOOK_BASE_URL:-https://tipchain.lostmedia.pro}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://tipchain.lostmedia.pro}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN is required}
+      PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-5}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://tipchain.lostmedia.pro}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+          pids: 256
+        reservations:
+          memory: 64M
+    networks:
+      - sawer_app_net
+      - sawer_db_net
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: sawer-postgres
+    restart: unless-stopped
+    command: >
+      postgres
+      -c shared_buffers=128MB
+      -c work_mem=4MB
+      -c max_connections=60
+      -c effective_cache_size=384MB
+      -c statement_timeout=10000ms
+      -c idle_in_transaction_session_timeout=10000ms
+      -c password_encryption=scram-sha-256
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sawer_prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-mediashare}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - sawer_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sawer_prod} -d ${POSTGRES_DB:-mediashare}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /var/run/postgresql:rw,noexec,nosuid,size=8m
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 128
+        reservations:
+          memory: 128M
+    networks:
+      - sawer_db_net
+
+networks:
+  docker_edge_net:
+    external: true
+  sawer_app_net:
+    driver: bridge
+  sawer_db_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  sawer_postgres_data:

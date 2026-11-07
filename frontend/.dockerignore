@@ -1,0 +1,11 @@
+# Never allow secrets or local build cache into Frontend Docker image
+.env
+.env.*
+.git
+node_modules
+.next
+out
+dist
+*.log
+*.tsbuildinfo
+

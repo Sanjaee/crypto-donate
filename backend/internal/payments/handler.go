@@ -111,9 +111,7 @@ func (h *Handler) Status(c *gin.Context) {
 				"currency", op.Currency,
 			)
 			switch op.Status {
-			case "completed", "mismatch":
-				// "mismatch" = dana masuk tapi nominal tidak sesuai
-				// (over/underpaid). Dukung tetap dikreditkan.
+			case "completed":
 				info := settlementInfo{
 					OrderID:       orderID,
 					TransactionID: *payment.TransactionID,
@@ -131,6 +129,39 @@ func (h *Handler) Status(c *gin.Context) {
 					logger.From(c).Error("payment.reconcile_error", "order_id", orderID, "error", err)
 				}
 				h.DB.Where("order_id = ?", orderID).First(&payment)
+			case "mismatch":
+				// HANYA settle mismatch apabila merupakan OVERPAYMENT (received >= expected > 0 dan pending == 0).
+				// Mencegah serangan underpayment (kirim $0.01 pada invoice $10,000).
+				expAmt, err1 := strconv.ParseFloat(op.Amount, 64)
+				recAmt, err2 := strconv.ParseFloat(op.ReceivedAmount, 64)
+				pendAmt, _ := strconv.ParseFloat(op.PendingAmount, 64)
+				if err1 == nil && err2 == nil && expAmt > 0 && recAmt >= expAmt && pendAmt <= 0 {
+					info := settlementInfo{
+						OrderID:       orderID,
+						TransactionID: *payment.TransactionID,
+						PaymentType:   op.Currency,
+						CryptoAmount:  op.ReceivedAmount,
+						Raw: map[string]any{
+							"status":          op.Status,
+							"order_number":    orderID,
+							"txn_id":          *payment.TransactionID,
+							"amount":          op.Amount,
+							"received_amount": op.ReceivedAmount,
+							"currency":        op.Currency,
+						},
+					}
+					if err := h.settle(payment, info); err != nil {
+						logger.From(c).Error("payment.reconcile_error", "order_id", orderID, "error", err)
+					}
+					h.DB.Where("order_id = ?", orderID).First(&payment)
+				} else {
+					logger.From(c).Warn("payment.underpaid_mismatch_blocked",
+						"order_id", orderID,
+						"expected", op.Amount,
+						"received", op.ReceivedAmount,
+						"pending", op.PendingAmount,
+					)
+				}
 			case "expired":
 				h.expire(payment, settlementInfo{OrderID: orderID, TransactionID: *payment.TransactionID})
 				h.DB.Where("order_id = ?", orderID).First(&payment)
@@ -264,6 +295,13 @@ func (h *Handler) WebhookPlisio(c *gin.Context) {
 
 	switch status {
 	case "completed":
+		if pendingStr := toString(m["pending_amount"]); pendingStr != "" {
+			if pendingAmt, errP := strconv.ParseFloat(pendingStr, 64); errP == nil && pendingAmt > 0 {
+				logger.From(c).Warn("payment.webhook_underpaid_completed", "order_number", orderNumber, "pending_amount", pendingStr)
+				c.JSON(http.StatusOK, gin.H{"ok": true, "ignored": "underpaid"})
+				return
+			}
+		}
 		err = h.settle(payment, info)
 	case "expired":
 		err = h.expire(payment, info)

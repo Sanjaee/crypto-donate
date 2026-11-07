@@ -166,11 +166,11 @@ type GlobalConfig struct {
 // GetPlatformFee mengembalikan fee persen (contoh 5 = 5%) dari config global.
 func GetPlatformFee(db *gorm.DB) int64 {
 	var cfg GlobalConfig
-	if err := db.Where("`key` = ?", "platform_fee_pct").First(&cfg).Error; err != nil {
+	if err := db.Where("key = ?", "platform_fee_pct").First(&cfg).Error; err != nil {
 		return 5 // default 5%
 	}
 	n, _ := strconv.ParseInt(cfg.Value, 10, 64)
-	if n <= 0 || n > 50 {
+	if n < 0 || n > 50 {
 		return 5
 	}
 	return n

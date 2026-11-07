@@ -39,9 +39,10 @@ func (h *Handler) Summary(c *gin.Context) {
 		Where("wallet_id = ?", wallet.ID).
 		Select("COALESCE(SUM(CASE WHEN type = ? THEN amount ELSE -amount END), 0)", models.LedgerCredit).
 		Scan(&ledgerBalance)
+	if ledgerBalance < 0 {
+		ledgerBalance = 0
+	}
 	if wallet.Balance != ledgerBalance {
-		// Perbaiki drift agar balance selalu konsisten dengan ledger.
-		h.DB.Model(&wallet).Update("balance", ledgerBalance)
 		wallet.Balance = ledgerBalance
 	}
 

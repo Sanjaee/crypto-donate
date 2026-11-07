@@ -1,0 +1,14 @@
+# Never allow secrets or git history into Docker build context
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+node_modules
+.next
+dist
+out
+graphify-out
+*.log
+*.md
+

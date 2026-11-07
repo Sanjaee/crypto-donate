@@ -247,10 +247,13 @@ func (c *Client) GetCurrencies(fiat string) ([]Currency, error) {
 // VerifyCallback memverifikasi HMAC-SHA1 callback Plisio.
 // Mendukung callback JSON (json=true) dan form-urlencoded.
 func (c *Client) VerifyCallback(rawBody []byte) (map[string]any, error) {
+	if !IsConfigured(c) {
+		return nil, fmt.Errorf("plisio: client not configured")
+	}
 	// 1. coba parse sebagai JSON
 	var m map[string]any
 	if err := json.Unmarshal(rawBody, &m); err == nil {
-		if v, ok := m["verify_hash"].(string); ok {
+		if v, ok := m["verify_hash"].(string); ok && len(v) == 40 {
 			if c.checkHMAC(rawBody, v, "json") || c.checkHMACMap(m, v) {
 				return m, nil
 			}
@@ -259,7 +262,7 @@ func (c *Client) VerifyCallback(rawBody []byte) (map[string]any, error) {
 	}
 	// 2. coba form-urlencoded
 	if vals, err := url.ParseQuery(string(rawBody)); err == nil {
-		if v := vals.Get("verify_hash"); v != "" {
+		if v := vals.Get("verify_hash"); len(v) == 40 {
 			m = map[string]any{}
 			for k, vs := range vals {
 				if len(vs) > 0 {
@@ -285,18 +288,23 @@ func (c *Client) checkHMAC(raw []byte, provided, kind string) bool {
 		reForm := regexp.MustCompile(`[&]?verify_hash=[^&]*`)
 		cleaned = reForm.ReplaceAll(cleaned, []byte{})
 	}
-	return c.hmacHex(cleaned) == provided
+	return hmac.Equal([]byte(c.hmacHex(cleaned)), []byte(provided))
 }
 
 // checkHMACMap memverifikasi versi JSON.stringify(parsed-minus-verify_hash)
 // sesuai contoh Node di dokumentasi Plisio (kunci terurut alfabet oleh Go).
 func (c *Client) checkHMACMap(m map[string]any, provided string) bool {
-	delete(m, "verify_hash")
-	b, err := json.Marshal(m)
+	cloned := make(map[string]any, len(m))
+	for k, v := range m {
+		if k != "verify_hash" {
+			cloned[k] = v
+		}
+	}
+	b, err := json.Marshal(cloned)
 	if err != nil {
 		return false
 	}
-	return c.hmacHex(b) == provided
+	return hmac.Equal([]byte(c.hmacHex(b)), []byte(provided))
 }
 
 func (c *Client) hmacHex(data []byte) string {

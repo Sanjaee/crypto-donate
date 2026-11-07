@@ -1,0 +1,9 @@
+# Never allow secrets or binaries into Backend Docker image
+.env
+.env.*
+.git
+bin
+*.exe
+*.test
+*.log
+

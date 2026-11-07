@@ -103,7 +103,10 @@ func setupRouter(cfg *config.Config, db *gorm.DB, plisioClient *plisio.Client) *
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"})
 	r.Use(gin.Recovery())
+	r.Use(middleware.MaxBodyBytes(1 << 20)) // 1 MiB max body size
+	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.RequestID())
 	r.Use(logger.Middleware())
 	r.Use(middleware.RequestLog())
@@ -134,9 +137,6 @@ func setupRouter(cfg *config.Config, db *gorm.DB, plisioClient *plisio.Client) *
 	withdrawalsH := &withdrawals.Handler{DB: db, Plisio: plisioClient}
 
 	// ---- Public (rate limited) ----
-	api.POST("/auth/register", middleware.RateLimit(10, time.Minute), authH.Register)
-	api.POST("/auth/login", middleware.RateLimit(10, time.Minute), authH.Login)
-
 	api.GET("/users/:username", middleware.RateLimit(120, time.Minute), usersH.PublicProfile)
 	api.POST("/donations", middleware.RateLimit(10, time.Minute), donationsH.Create)
 
@@ -162,6 +162,8 @@ func setupRouter(cfg *config.Config, db *gorm.DB, plisioClient *plisio.Client) *
 	// ---- Internal (hanya dari Next.js server via INTERNAL_API_TOKEN) ----
 	internal := api.Group("", middleware.InternalAuth(cfg.InternalAPIToken))
 	internal.Use(middleware.RateLimit(300, time.Minute))
+	internal.POST("/auth/register", middleware.RateLimit(10, time.Minute), authH.Register)
+	internal.POST("/auth/login", middleware.RateLimit(10, time.Minute), authH.Login)
 	internal.POST("/auth/verify-credentials", middleware.RateLimit(30, time.Minute), authH.VerifyCredentials)
 	internal.POST("/auth/oauth", middleware.RateLimit(30, time.Minute), authH.OAuthLogin)
 

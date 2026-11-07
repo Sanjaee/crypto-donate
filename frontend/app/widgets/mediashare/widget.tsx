@@ -217,9 +217,14 @@ export default function WidgetClient({
                   {activeMedia.donorName ? "just donated " : ""}
                   {(config?.showAmount ?? true) && (activeMedia.amount > 0 || activeMedia.cryptoAmount) && (
                     <span className="text-[#3b82f6] font-extrabold">
-                      {activeMedia.cryptoAmount && activeMedia.currency
-                        ? `${activeMedia.cryptoAmount} ${activeMedia.currency}`
-                        : formatUSD(activeMedia.amount)}
+                      {activeMedia.cryptoAmount && activeMedia.currency ? (
+                        <>
+                          {activeMedia.cryptoAmount}
+                          <span className="select-none"> {activeMedia.currency}</span>
+                        </>
+                      ) : (
+                        formatUSD(activeMedia.amount)
+                      )}
                     </span>
                   )}
                 </p>
