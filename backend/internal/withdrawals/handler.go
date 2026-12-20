@@ -2,7 +2,6 @@ package withdrawals
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -16,14 +15,14 @@ import (
 
 	"mediashare/backend/internal/logger"
 	"mediashare/backend/internal/models"
-	"mediashare/backend/internal/plisio"
 	"mediashare/backend/internal/util"
+	"mediashare/backend/internal/zacrypt"
 )
 
 const (
-	minWithdrawCents = 500 // $5.00
-	maxWithdrawCents = 5000000 // $50k
-	maxPending       = 3
+	minWithdrawSats = int64(1000)            // 0.00001000 BTC
+	maxWithdrawSats = int64(100_000_000_000) // 1000.00000000 BTC
+	maxPending      = 3
 )
 
 var (
@@ -32,13 +31,13 @@ var (
 )
 
 type Handler struct {
-	DB     *gorm.DB
-	Plisio *plisio.Client
+	DB      *gorm.DB
+	Zacrypt *zacrypt.Client
 }
 
 type createRequest struct {
 	Amount    int64  `json:"amount" binding:"required"`
-	Currency  string `json:"currency" binding:"required"`
+	Currency  string `json:"currency"`
 	ToAddress string `json:"toAddress" binding:"required"`
 }
 
@@ -69,61 +68,43 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 	req.Currency = strings.ToUpper(strings.TrimSpace(req.Currency))
+	if req.Currency == "" {
+		req.Currency = "BTC"
+	}
 	req.ToAddress = strings.TrimSpace(req.ToAddress)
 
-	if req.Amount < minWithdrawCents {
-		util.Error(c, http.StatusBadRequest, "minimum withdrawal is $5.00")
+	if req.Amount < minWithdrawSats {
+		util.Error(c, http.StatusBadRequest, "minimum withdrawal is "+util.FormatBTC(minWithdrawSats))
 		return
 	}
-	if req.Amount > maxWithdrawCents {
-		util.Error(c, http.StatusBadRequest, "maximum withdrawal is $50,000")
+	if req.Amount > maxWithdrawSats {
+		util.Error(c, http.StatusBadRequest, "maximum withdrawal is "+util.FormatBTC(maxWithdrawSats))
+		return
+	}
+	if req.Currency != "BTC" {
+		util.Error(c, http.StatusBadRequest, "unsupported currency: only BTC withdrawals are supported")
 		return
 	}
 	if !validAddress(req.Currency, req.ToAddress) {
 		util.Error(c, http.StatusBadRequest, "invalid "+req.Currency+" address")
 		return
 	}
-	if !plisio.IsConfigured(h.Plisio) {
+	if !zacrypt.IsConfigured(h.Zacrypt) {
 		util.Error(c, http.StatusServiceUnavailable, "withdrawal provider unavailable")
-		return
-	}
-
-	// Daftar currency + rate (dari mapping API).
-	currencies, err := h.Plisio.GetCurrencies("")
-	if err != nil {
-		logger.From(c).Warn("withdraw.currencies_error", "error", err)
-		util.InternalError(c, "currency rate unavailable")
-		return
-	}
-	var priceUsd float64
-	found := false
-	for _, cur := range currencies {
-		if cur.Maintenance {
-			continue
-		}
-		if cur.Currency == req.Currency || cur.Cid == req.Currency {
-			if f, err := strconv.ParseFloat(fmt.Sprintf("%v", cur.PriceUSD), 64); err == nil && f > 0 {
-				priceUsd = f
-				found = true
-			}
-			break
-		}
-	}
-	if !found {
-		util.Error(c, http.StatusBadRequest, "unsupported currency")
 		return
 	}
 
 	platformFee := req.Amount * models.GetPlatformFee(h.DB) / 100
 	netAmount := req.Amount - platformFee
-	if netAmount <= 0 {
-		util.Error(c, http.StatusBadRequest, "invalid net amount")
+	if netAmount < zacrypt.MinInvoiceSats {
+		util.Error(c, http.StatusBadRequest, "net withdrawal amount after fee must be at least "+util.FormatBTC(zacrypt.MinInvoiceSats))
 		return
 	}
 
-	cryptoAmount := float64(netAmount) / 100.0 / priceUsd
-	cryptoAmountStr := strconv.FormatFloat(cryptoAmount, 'f', 8, 64)
+	amountSats := netAmount
+	cryptoAmountStr := zacrypt.SatsToBTCString(amountSats)
 
+	var err error
 	var w *models.Withdrawal
 
 	// STEP 1: Kunci baris Wallet (FOR UPDATE), rekonsiliasi buku besar (ledger),
@@ -213,16 +194,16 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	// STEP 2: Panggil API Plisio setelah saldo ter-lock & ter-debit.
-	res, apiErr := h.Plisio.Withdraw(req.Currency, req.ToAddress, cryptoAmountStr, "normal")
+	// STEP 2: Call Zacrypt non-custodial withdrawal API after escrow debit.
+	res, apiErr := h.Zacrypt.RequestWithdrawal(c.Request.Context(), req.ToAddress, amountSats, 0)
 	if apiErr != nil {
 		msg := "withdrawal failed"
 		if apiErr.Error() != "" {
 			msg = apiErr.Error()
 		}
-		// Hanya refund otomatis bila API secara eksplisit menolak (APIError) dan belum ada transaksi on-chain.
-		var plisioAPIErr *plisio.APIError
-		isDefinitiveRejection := errors.As(apiErr, &plisioAPIErr) && (res == nil || res.ID == "")
+		// Only auto-refund if Zacrypt explicitly returned an HTTP APIError before creating a withdrawal record.
+		var zacryptAPIErr *zacrypt.APIError
+		isDefinitiveRejection := errors.As(apiErr, &zacryptAPIErr) && (res == nil || res.ID == "")
 		if isDefinitiveRejection {
 			_ = h.DB.Transaction(func(tx *gorm.DB) error {
 				var wl models.Wallet
@@ -267,8 +248,7 @@ func (h *Handler) Create(c *gin.Context) {
 			return
 		}
 
-		// Jika timeout / network error ambigu, biarkan status PROCESSING agar tidak bisa di-double-spend
-		// sampai direkonsiliasi oleh admin.
+		// Keep PROCESSING on ambiguous network timeouts to prevent double-spend until reconciled.
 		h.DB.Model(w).Update("error_message", trimErr("pending verification: "+msg))
 		logger.From(c).Error("withdraw.ambiguous_state_held", "user_id", uid, "withdrawal_id", w.ID, "error", msg)
 		h.audit(uid, w, "PROCESSING_HELD")
@@ -276,23 +256,36 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	// STEP 3: API menyetujui → tandai COMPLETED.
+	// STEP 3: Zacrypt created a non-custodial PSBT request (pending_signature).
+	// Remain PROCESSING until locally signed and broadcast in the Zacrypt dashboard.
+	finalStatus := models.WithdrawalProcessing
+	auditEvent := "REQUESTED"
+	if res.Status == "broadcasted" || res.Status == "confirmed" {
+		finalStatus = models.WithdrawalCompleted
+		auditEvent = "COMPLETED"
+	}
+	resAmount := res.Amount
+	if resAmount == "" {
+		resAmount = cryptoAmountStr
+	}
 	if err := h.DB.Model(w).Updates(map[string]any{
-		"status":        models.WithdrawalCompleted,
-		"crypto_amount": res.Amount,
+		"status":        finalStatus,
+		"crypto_amount": resAmount,
 		"fee":           res.Fee,
 		"ref_id":        res.ID,
 		"tx_url":        res.TxURL,
 		"error_message": "",
 	}).Error; err != nil {
-		logger.From(c).Error("withdraw.update_completed_error", "withdrawal_id", w.ID, "error", err)
+		logger.From(c).Error("withdraw.update_status_error", "withdrawal_id", w.ID, "error", err)
 	}
-	w.Status = models.WithdrawalCompleted
-	w.CryptoAmount = res.Amount
+	w.Status = finalStatus
+	w.CryptoAmount = resAmount
+	w.Fee = res.Fee
+	w.RefID = res.ID
 	w.TxURL = res.TxURL
 
-	h.audit(uid, w, "COMPLETED")
-	logger.From(c).Info("withdraw.completed", "user_id", uid, "amount", req.Amount, "currency", req.Currency)
+	h.audit(uid, w, auditEvent)
+	logger.From(c).Info("withdraw.requested", "user_id", uid, "amount", req.Amount, "currency", req.Currency, "gateway_status", res.Status)
 
 	util.Created(c, toResponse(w))
 }
@@ -355,7 +348,11 @@ func validAddress(currency, addr string) bool {
 	}
 	switch strings.ToUpper(currency) {
 	case "BTC":
-		return regexp.MustCompile(`^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,39}$`).MatchString(addr)
+		// Support mainnet (bc1 / 1 / 3) as well as Signet/Testnet/Regtest (tb1 / bcrt1 / m / n / 2)
+		if regexp.MustCompile(`^(bc1|tb1|bcrt1)[a-zA-HJ-NP-Z0-9]{25,87}$`).MatchString(addr) {
+			return true
+		}
+		return regexp.MustCompile(`^[13mn2][a-km-zA-HJ-NP-Z1-9]{25,34}$`).MatchString(addr)
 	case "ETH", "USDC", "USDT":
 		return regexp.MustCompile(`^0x[a-fA-F0-9]{40}$`).MatchString(addr)
 	case "LTC":

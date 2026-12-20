@@ -41,7 +41,7 @@ const STEPS = [
     icon: Gift,
     step: "4",
     title: "Receive support",
-    desc: "Supporters fill the form, pick an amount and optional media (YouTube, GIF, or image), then pay through Midtrans (QRIS, bank transfer, e-wallet).",
+    desc: "Supporters fill the form, pick a Bitcoin amount and optional media (YouTube, GIF, or image), then pay directly via Bitcoin (BTC).",
   },
   {
     icon: Wallet,

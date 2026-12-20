@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatUSD } from "@/lib/format";
+import { formatBTC } from "@/lib/format";
 import type { WidgetConfig, WidgetMedia } from "@/types";
 
 function getYouTubeEmbedUrl(url: string) {
@@ -24,9 +24,9 @@ function isYouTube(type: string) {
 const DEMO_MEDIA: WidgetMedia = {
   id: "demo-1",
   donorName: "Someguy",
-  amount: 69420,
-  cryptoAmount: "0.010744561",
-  currency: "SOL",
+  amount: 1000,
+  cryptoAmount: "0.00001000",
+  currency: "BTC",
   message: "THIS IS A FAKE MESSAGE! HAVE A GOOD ONE",
   mediaType: "youtube",
   mediaUrl: "dQw4w9WgXcQ",
@@ -217,13 +217,13 @@ export default function WidgetClient({
                   {activeMedia.donorName ? "just donated " : ""}
                   {(config?.showAmount ?? true) && (activeMedia.amount > 0 || activeMedia.cryptoAmount) && (
                     <span className="text-[#3b82f6] font-extrabold">
-                      {activeMedia.cryptoAmount && activeMedia.currency ? (
+                      {activeMedia.cryptoAmount ? (
                         <>
                           {activeMedia.cryptoAmount}
-                          <span className="select-none"> {activeMedia.currency}</span>
+                          <span className="select-none"> {activeMedia.currency || "BTC"}</span>
                         </>
                       ) : (
-                        formatUSD(activeMedia.amount)
+                        formatBTC(activeMedia.amount)
                       )}
                     </span>
                   )}

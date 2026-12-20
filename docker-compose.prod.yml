@@ -33,7 +33,7 @@ services:
         reservations:
           memory: 32M
     networks:
-      - docker_edge_net
+      - shared_edge
       - sawer_app_net
 
   nextjs:
@@ -46,7 +46,7 @@ services:
     container_name: sawer-nextjs
     restart: unless-stopped
     # Principle of Least Privilege: DO NOT mount full .env into frontend!
-    # Frontend NEVER receives DATABASE_URL, POSTGRES_PASSWORD, or PLISIO_API_KEY.
+    # Frontend NEVER receives DATABASE_URL, POSTGRES_PASSWORD, PAYMENT_GATEWAY_API_KEY, or PAYMENT_GATEWAY_API_SECRET.
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -95,9 +95,11 @@ services:
       GOMEMLIMIT: 300MiB
       GOGC: 80
       DATABASE_URL: postgresql://${POSTGRES_USER:-sawer_prod}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@sawer-postgres:5432/${POSTGRES_DB:-mediashare}?sslmode=disable
-      PLISIO_API_KEY: ${PLISIO_API_KEY:?PLISIO_API_KEY is required}
-      PLISIO_PRODUCTION: ${PLISIO_PRODUCTION:-true}
-      PLISIO_WEBHOOK_BASE_URL: ${PLISIO_WEBHOOK_BASE_URL:-https://tipchain.lostmedia.pro}
+      PAYMENT_GATEWAY_BASE_URL: ${PAYMENT_GATEWAY_BASE_URL:?PAYMENT_GATEWAY_BASE_URL is required}
+      PAYMENT_GATEWAY_API_KEY: ${PAYMENT_GATEWAY_API_KEY:?PAYMENT_GATEWAY_API_KEY is required}
+      PAYMENT_GATEWAY_API_SECRET: ${PAYMENT_GATEWAY_API_SECRET:?PAYMENT_GATEWAY_API_SECRET is required}
+      PAYMENT_GATEWAY_WEBHOOK_SECRET: ${PAYMENT_GATEWAY_WEBHOOK_SECRET:-}
+      PAYMENT_GATEWAY_WEBHOOK_BASE_URL: ${PAYMENT_GATEWAY_WEBHOOK_BASE_URL:-https://tipchain.lostmedia.pro}
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://tipchain.lostmedia.pro}
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN is required}
       PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-5}
@@ -132,6 +134,8 @@ services:
     networks:
       - sawer_app_net
       - sawer_db_net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   postgres:
     image: postgres:15-alpine
@@ -174,8 +178,9 @@ services:
       - sawer_db_net
 
 networks:
-  docker_edge_net:
+  shared_edge:
     external: true
+    name: mainnet_edge_net
   sawer_app_net:
     driver: bridge
   sawer_db_net:

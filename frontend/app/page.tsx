@@ -114,7 +114,7 @@ export default async function LandingPage() {
                   <div className="flex-1">
                     <p className="font-semibold text-white">Andi</p>
                     <p className="text-sm font-bold text-primary">
-                      1.000 BTC
+                      0.00001000 BTC
                     </p>
                     <p className="text-sm text-white/70">
                       Keep up the great work! 🔥
@@ -125,7 +125,7 @@ export default async function LandingPage() {
               </div>
               <div className="absolute -right-4 -top-4 hidden rotate-6 rounded-xl border bg-background px-4 py-3 shadow-lg sm:block">
                 <p className="text-xs text-muted-foreground">Payment via</p>
-                <p className="font-bold text-primary">Crypto ✓</p>
+                <p className="font-bold text-primary">Bitcoin ✓</p>
               </div>
             </div>
           </div>

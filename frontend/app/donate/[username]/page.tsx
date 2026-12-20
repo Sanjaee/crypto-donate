@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
 import { publicApi } from "@/lib/api";
-import { formatUSD } from "@/lib/format";
+import { btcToSats, formatBTC, formatBTCValue } from "@/lib/format";
 import type { PublicProfile } from "@/types";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,40 +20,16 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { SiteFooter } from "@/components/site-footer";
-import { Loader2, ChevronDown } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
-const QUICK_AMOUNTS = [500, 1000, 2500, 5000];
+const MIN_SATS = 30000;
+const QUICK_AMOUNTS = [30000, 60000, 150000, 300000];
 const MEDIA_OPTIONS = [
   { value: "", label: "No media" },
   { value: "youtube", label: "YouTube" },
   { value: "gif", label: "GIF" },
   { value: "image", label: "Image" },
 ];
-
-type CryptoMethod = {
-  cid: string;
-  currency: string;
-  name: string;
-  icon?: string;
-  priceUsd?: string;
-};
-
-// Fallback mapping if the /payments/currencies endpoint is not active yet
-// (Plisio needs an IP whitelist). The invoice is still really created by Plisio.
-const DEFAULT_METHODS: CryptoMethod[] = [
-  { cid: "BTC", currency: "BTC", name: "Bitcoin", icon: "/crypto-icons/BTC.svg" },
-  { cid: "SOL", currency: "SOL", name: "Solana", icon: "/crypto-icons/SOL.svg" },
-  { cid: "ETH", currency: "ETH", name: "Ethereum", icon: "/crypto-icons/ETH.svg" },
-  { cid: "USDT", currency: "USDT", name: "Tether USD", icon: "/crypto-icons/USDT.svg" },
-  { cid: "LTC", currency: "LTC", name: "Litecoin", icon: "/crypto-icons/LTC.svg" },
-  { cid: "BCH", currency: "BCH", name: "Bitcoin Cash", icon: "/crypto-icons/BCH.svg" },
-  { cid: "DOGE", currency: "DOGE", name: "Dogecoin", icon: "/crypto-icons/DOGE.svg" },
-  { cid: "BNB", currency: "BNB", name: "BNB", icon: "/crypto-icons/BNB.svg" },
-  { cid: "XRP", currency: "XRP", name: "XRP", icon: "/crypto-icons/XRP.svg" },
-];
-
-// 3 main choices + "Other coins" from the currency mapping.
-const MAIN_COINS = ["BTC", "SOL", "ETH"];
 
 export default function DonatePage() {
   const params = useParams<{ username: string }>();
@@ -62,12 +38,10 @@ export default function DonatePage() {
 
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const [amount, setAmount] = useState(100);
+  const [amount, setAmount] = useState(MIN_SATS);
+  const [amountInput, setAmountInput] = useState(formatBTCValue(MIN_SATS));
   const [mediaType, setMediaType] = useState("");
   const [message, setMessage] = useState("");
-  const [methods, setMethods] = useState<CryptoMethod[]>(DEFAULT_METHODS);
-  const [currency, setCurrency] = useState<string | null>(null);
-  const [showMore, setShowMore] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const MAX_MESSAGE = 500;
 
@@ -75,21 +49,31 @@ export default function DonatePage() {
     publicApi<PublicProfile>(`/users/${username}`)
       .then((p) => {
         setProfile(p);
-        setAmount(p.minimumDonation);
+        const minAmt = Math.max(p.minimumDonation || MIN_SATS, MIN_SATS);
+        setAmount(minAmt);
+        setAmountInput(formatBTCValue(minAmt));
       })
       .catch(() => setNotFound(true));
   }, [username]);
 
-  useEffect(() => {
-    publicApi<CryptoMethod[]>("/payments/currencies")
-      .then((res) => setMethods(res && res.length > 0 ? res : DEFAULT_METHODS))
-      .catch(() => {});
-  }, []);
+  const minRequired = Math.max(profile?.minimumDonation || MIN_SATS, MIN_SATS);
+
+  function selectQuickAmount(sats: number) {
+    setAmount(sats);
+    setAmountInput(formatBTCValue(sats));
+  }
+
+  function handleAmountChange(val: string) {
+    if (!/^[0-9]*[.,]?[0-9]{0,8}$/.test(val)) return;
+    setAmountInput(val);
+    setAmount(btcToSats(val));
+  }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!profile || !currency) {
-      toast.error("Please choose a payment method");
+    if (!profile) return;
+    if (amount < minRequired) {
+      toast.error(`Minimum amount is ${formatBTC(minRequired)}`);
       return;
     }
     setSubmitting(true);
@@ -101,7 +85,7 @@ export default function DonatePage() {
           username,
           donorName: form.get("donorName"),
           amount,
-          currency,
+          currency: "BTC",
           message: form.get("message"),
           mediaType,
           mediaUrl: form.get("mediaUrl"),
@@ -158,7 +142,6 @@ export default function DonatePage() {
       </header>
 
       <main className="container mx-auto flex w-full max-w-3xl flex-1 flex-col items-center px-4 py-10">
-        {/* Creator info, left-aligned */}
         <div className="mb-8 w-full max-w-2xl">
           <h1 className="text-3xl font-extrabold">{profile.name}</h1>
           <p className="mt-2 text-muted-foreground">
@@ -166,45 +149,49 @@ export default function DonatePage() {
           </p>
         </div>
 
-        {/* Form rata kiri */}
         <Card className="w-full max-w-2xl">
           <CardHeader>
             <CardTitle>Send Support</CardTitle>
             <CardDescription>
-              Minimum {formatUSD(100)}
+              Minimum {formatBTC(minRequired)}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={onSubmit} className="space-y-5">
               <div>
-                <Label>Amount (USD)</Label>
-                <div className="mt-2 grid grid-cols-4 gap-2">
+                <Label>Amount (BTC)</Label>
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {QUICK_AMOUNTS.map((a) => (
                     <Button
                       key={a}
                       type="button"
                       variant={amount === a ? "default" : "outline"}
-                      onClick={() => setAmount(a)}
+                      onClick={() => selectQuickAmount(a)}
+                      className="text-xs sm:text-sm"
                     >
-                      {formatUSD(a).replace("$", "")}
+                      {formatBTCValue(a)}
                     </Button>
                   ))}
                 </div>
                 <div className="mt-2">
                   <div className="relative">
-                    <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-lg font-semibold text-muted-foreground">
-                      $
+                    <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-lg font-semibold text-[#F7931A]">
+                      ₿
                     </span>
                     <Input
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={amount / 100}
-                      onChange={(e) =>
-                        setAmount(Math.round(Number(e.target.value) * 100))
-                      }
-                      className="pl-7 text-left text-lg font-semibold"
+                      type="text"
+                      inputMode="decimal"
+                      value={amountInput}
+                      onChange={(e) => handleAmountChange(e.target.value)}
+                      onBlur={() => {
+                        if (amount > 0) setAmountInput(formatBTCValue(amount));
+                      }}
+                      placeholder="0.00030000"
+                      className="pl-8 pr-14 text-left text-lg font-semibold"
                     />
+                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-semibold text-muted-foreground">
+                      BTC
+                    </span>
                   </div>
                 </div>
               </div>
@@ -267,108 +254,6 @@ export default function DonatePage() {
                 )}
               </div>
 
-              {/* Choose crypto */}
-              <div>
-                <Label>Pay with</Label>
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {MAIN_COINS.map((c) => {
-                    const coin = methods.find((m) => m.currency === c);
-                    return (
-                      <Button
-                        key={c}
-                        type="button"
-                        variant={currency === c ? "default" : "outline"}
-                        className="h-auto flex-col gap-1 py-3"
-                        onClick={() => {
-                          setCurrency(c);
-                          setShowMore(false);
-                        }}
-                      >
-                        {coin?.icon ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={coin.icon}
-                            alt={c}
-                            className="h-7 w-7 rounded-full" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")}
-                          />
-                        ) : (
-                          <span className="text-lg font-extrabold">{c}</span>
-                        )}
-                        <span className="text-xs">{c}</span>
-                      </Button>
-                    );
-                  })}
-                  {(() => {
-                    const otherSelected =
-                      currency && !MAIN_COINS.includes(currency);
-                    const otherCoin = otherSelected
-                      ? methods.find((m) => m.currency === currency)
-                      : undefined;
-                    return (
-                      <Button
-                        type="button"
-                        variant={
-                          showMore || otherSelected ? "default" : "outline"
-                        }
-                        className="h-auto flex-col gap-1 py-3"
-                        onClick={() => setShowMore((v) => !v)}
-                      >
-                        {otherCoin?.icon ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={otherCoin.icon}
-                            alt={currency ?? ""}
-                            className="h-7 w-7 rounded-full" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")}
-                          />
-                        ) : otherSelected ? (
-                          <span className="text-lg font-extrabold">
-                            {currency}
-                          </span>
-                        ) : (
-                          <ChevronDown className="h-6 w-6" />
-                        )}
-                        <span className="text-xs">
-                          {otherSelected
-                            ? showMore
-                              ? "Choose"
-                              : "Change"
-                            : "Other coins"}
-                        </span>
-                      </Button>
-                    );
-                  })()}
-                </div>
-
-                {showMore && (
-                  <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border bg-muted/40 p-2 sm:grid-cols-4">
-                    {methods
-                      .filter((m) => !MAIN_COINS.includes(m.currency))
-                      .map((m) => (
-                        <Button
-                          key={m.cid}
-                          type="button"
-                          variant={currency === m.currency ? "default" : "ghost"}
-                          className="justify-start gap-2"
-                          onClick={() => {
-                            setCurrency(m.currency);
-                            setShowMore(false);
-                          }}
-                        >
-                          {m.icon ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={m.icon}
-                              alt={m.name}
-                              className="h-5 w-5 rounded-full" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")}
-                            />
-                          ) : null}
-                          {m.currency}
-                        </Button>
-                      ))}
-                  </div>
-                )}
-              </div>
-
               <Button
                 type="submit"
                 size="lg"
@@ -381,7 +266,7 @@ export default function DonatePage() {
                     invoice...
                   </>
                 ) : (
-                  `Pay ${formatUSD(amount)} with ${currency ?? "..."}`
+                  `Pay ${formatBTC(amount)}`
                 )}
               </Button>
             </form>

@@ -1,6 +1,7 @@
 package donations
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,14 +14,14 @@ import (
 	"mediashare/backend/internal/config"
 	"mediashare/backend/internal/logger"
 	"mediashare/backend/internal/models"
-	"mediashare/backend/internal/plisio"
 	"mediashare/backend/internal/util"
+	"mediashare/backend/internal/zacrypt"
 )
 
 type Handler struct {
-	DB     *gorm.DB
-	Plisio *plisio.Client
-	Config *config.Config
+	DB      *gorm.DB
+	Zacrypt *zacrypt.Client
+	Config  *config.Config
 }
 
 type createDonationRequest struct {
@@ -45,7 +46,7 @@ type createDonationResponse struct {
 	Amount       int64  `json:"amount"`
 }
 
-// Create membuat donation + invoice crypto (Plisio).
+// Create creates a donation + white-label Bitcoin invoice via Zacrypt.
 func (h *Handler) Create(c *gin.Context) {
 	var req createDonationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -77,12 +78,16 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	if req.Amount < setting.MinimumDonation {
-		util.Error(c, http.StatusBadRequest, "minimum amount is "+util.FormatUSD(setting.MinimumDonation))
+	minDonation := setting.MinimumDonation
+	if minDonation < 30000 {
+		minDonation = 30000
+	}
+	if req.Amount < minDonation {
+		util.Error(c, http.StatusBadRequest, "minimum amount is "+util.FormatBTC(minDonation))
 		return
 	}
 
-	if !plisio.IsConfigured(h.Plisio) {
+	if !zacrypt.IsConfigured(h.Zacrypt) {
 		util.Error(c, http.StatusServiceUnavailable, "Payment provider is not configured yet")
 		return
 	}
@@ -129,7 +134,7 @@ func (h *Handler) Create(c *gin.Context) {
 	payment := &models.PaymentTransaction{
 		DonationID:  donation.ID,
 		OrderID:     orderID,
-		Provider:    "PLISIO",
+		Provider:    "ZACRYPT",
 		GrossAmount: gross,
 		Status:      models.PaymentStatusPending,
 	}
@@ -138,7 +143,7 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	inv, err := h.createInvoice(req, gross, orderID, user.Username)
+	inv, err := h.createInvoice(c.Request.Context(), req, gross, orderID, user.Username)
 	if err != nil {
 		logger.From(c).Error("donation.create_invoice_error", "order_id", orderID, "error", err)
 		h.DB.Model(payment).Update("raw_response", mustJSON(map[string]any{"error": err.Error()}))
@@ -157,7 +162,7 @@ func (h *Handler) Create(c *gin.Context) {
 		DonationID:   donation.ID.String(),
 		OrderID:      orderID,
 		TxnID:        inv.TxnID,
-		InvoiceURL:   inv.InvoiceURL,
+		InvoiceURL:   "",
 		QRCode:       qrCodeForInvoice(inv),
 		Currency:     orDefault(inv.Currency, "BTC"),
 		CryptoAmount: inv.Amount,
@@ -166,55 +171,46 @@ func (h *Handler) Create(c *gin.Context) {
 	})
 }
 
-// qrCodeForInvoice mengambil QR dari response create-invoice Plisio.
-// Jika white-label tidak menyediakan qr_code, generate dari wallet address
-// atau invoice URL (data invoice asli, bukan simulasi).
-func qrCodeForInvoice(inv *plisio.Invoice) string {
+// qrCodeForInvoice returns the PNG QR data URI for a Zacrypt white-label invoice.
+func qrCodeForInvoice(inv *zacrypt.Invoice) string {
 	if inv == nil {
 		return ""
 	}
-	if inv.QRCode != "" {
+	if strings.HasPrefix(inv.QRCode, "data:image/") {
 		return inv.QRCode
 	}
-	if inv.WalletHash != "" {
-		if qr := plisio.QRDataURI(inv.WalletHash, 256); qr != "" {
+	if inv.BIP21URI != "" {
+		if qr := zacrypt.QRDataURI(inv.BIP21URI, 256); qr != "" {
 			return qr
 		}
 	}
-	if inv.InvoiceURL != "" {
-		return plisio.QRDataURI(inv.InvoiceURL, 256)
+	if inv.WalletHash != "" {
+		return zacrypt.QRDataURI(inv.WalletHash, 256)
 	}
 	return ""
 }
 
-// createInvoice membuat invoice Plisio sungguhan.
-// gross = amount donor wajib bayar (sudah termasuk platform fee, cents -> USD).
-func (h *Handler) createInvoice(req createDonationRequest, gross int64, orderID, username string) (*plisio.Invoice, error) {
-	if h.Plisio == nil || h.Plisio.APIKey == "" {
+// createInvoice creates a Zacrypt pure white-label BTC invoice.
+// gross = total integer satoshis donor must pay (includes platform fee).
+func (h *Handler) createInvoice(ctx context.Context, req createDonationRequest, gross int64, orderID, username string) (*zacrypt.Invoice, error) {
+	if !zacrypt.IsConfigured(h.Zacrypt) {
 		return nil, fmt.Errorf("payment provider is not configured")
 	}
 
-	// callback base URL: utamakan PLISIO_WEBHOOK_BASE_URL (domain/tunnel),
-	// fallback ke NEXT_PUBLIC_APP_URL. localhost tidak bisa diakses Plisio.
-	cbBase := h.Config.PlisioWebhookBase
-	if cbBase == "" {
-		cbBase = h.Config.PublicBaseURL
-	}
-	cb := cbBase + "/api/webhooks/plisio?json=true"
 	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
-	if currency == "" {
-		currency = "BTC"
+	if currency != "" && currency != "BTC" {
+		return nil, fmt.Errorf("unsupported currency %s: only BTC white-label checkout is supported", currency)
 	}
-	return h.Plisio.CreateInvoice(plisio.CreateInvoiceParams{
-		Currency:        currency,
-		AllowedPsysCids: currency, // hanya tampilkan QR untuk currency terpilih
-		OrderName:       "Support for " + username,
-		OrderNumber:     orderID,
-		SourceCurrency:  "USD",
-		SourceAmount:    float64(gross) / 100, // cents -> USD (termasuk fee)
-		Description:     req.Message,
-		CallbackURL:     cb,
-		ExpireMin:       60,
+
+	desc := fmt.Sprintf("Support for %s", username)
+	if msg := strings.TrimSpace(req.Message); msg != "" {
+		desc = fmt.Sprintf("Support for %s: %s", username, msg)
+	}
+
+	return h.Zacrypt.CreateInvoice(ctx, zacrypt.CreateInvoiceParams{
+		OrderNumber: orderID,
+		AmountSats:  gross,
+		Description: desc,
 	})
 }
 

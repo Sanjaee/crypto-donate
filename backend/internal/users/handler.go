@@ -34,7 +34,10 @@ func (h *Handler) PublicProfile(c *gin.Context) {
 
 	var setting models.StreamSetting
 	if err := h.DB.Where("user_id = ?", user.ID).First(&setting).Error; err != nil {
-		setting.MinimumDonation = 10000
+		setting.MinimumDonation = 30000
+	}
+	if setting.MinimumDonation < 30000 {
+		setting.MinimumDonation = 30000
 	}
 
 	util.OK(c, publicProfile{

@@ -28,7 +28,7 @@ func (h *Handler) Get(c *gin.Context) {
 		setting = models.StreamSetting{
 			UserID:          id,
 			StreamKey:       randomHex(32),
-			MinimumDonation: 100,
+			MinimumDonation: 30000,
 			DefaultDuration: 10,
 			YouTubeEnabled:  true,
 			TikTokEnabled:   true,
@@ -73,8 +73,8 @@ func (h *Handler) Update(c *gin.Context) {
 
 	updates := map[string]any{}
 	if req.MinimumDonation != nil {
-		if *req.MinimumDonation < 0 {
-			util.BadRequest(c, "invalid minimum donation")
+		if *req.MinimumDonation < 30000 {
+			util.BadRequest(c, "minimum donation must be at least 0.00030000 BTC")
 			return
 		}
 		updates["minimum_donation"] = *req.MinimumDonation

@@ -1,6 +1,6 @@
 import { auth } from "@/lib/auth";
 import { serverApi } from "@/lib/api";
-import { formatUSD } from "@/lib/format";
+import { formatBTC } from "@/lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Gift, HandCoins, Tv, PiggyBank } from "lucide-react";
@@ -38,7 +38,7 @@ export default async function DashboardPage() {
           { label: "Queued Media", value: stats?.queuedMedia, icon: Tv },
           {
             label: "Total Received",
-            value: stats ? formatUSD(stats.totalReceived) : null,
+            value: stats ? formatBTC(stats.totalReceived) : null,
             icon: PiggyBank,
           },
         ].map((s) => (

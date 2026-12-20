@@ -17,40 +17,34 @@ import (
 
 	"mediashare/backend/internal/logger"
 	"mediashare/backend/internal/models"
-	"mediashare/backend/internal/plisio"
 	"mediashare/backend/internal/realtime"
 	"mediashare/backend/internal/util"
+	"mediashare/backend/internal/zacrypt"
 )
 
 type Handler struct {
-	DB     *gorm.DB
-	Plisio *plisio.Client
-	Hub    *realtime.Hub
+	DB      *gorm.DB
+	Zacrypt *zacrypt.Client
+	Hub     *realtime.Hub
 }
 
-// settlementInfo membawa data yang dibutuhkan untuk settle.
+// settlementInfo carries the verified settlement payload.
 type settlementInfo struct {
 	OrderID       string
-	TransactionID string // Plisio txn_id
-	PaymentType   string // crypto currency (BTC, ETH, ...)
-	CryptoAmount  string // nominal crypto yg dibayar
+	TransactionID string // Zacrypt invoice_id
+	PaymentType   string // BTC
+	CryptoAmount  string // BTC amount paid
 	Raw           any
 }
 
-// Currencies GET /payments/currencies — daftar metode pembayaran crypto
-// dari Plisio (sungguhan). Degrade gracefully bila belum dikonfigurasi.
+// Currencies GET /payments/currencies — returns pure BTC white-label checkout method.
 func (h *Handler) Currencies(c *gin.Context) {
-	if !plisio.IsConfigured(h.Plisio) {
-		logger.From(c).Warn("plisio not configured; currencies empty")
+	if !zacrypt.IsConfigured(h.Zacrypt) {
+		logger.From(c).Warn("zacrypt not configured; currencies empty")
 		util.OK(c, []any{})
 		return
 	}
-	cs, err := h.Plisio.GetCurrencies("")
-	if err != nil {
-		logger.From(c).Warn("plisio currencies error", "error", err)
-		util.OK(c, []any{})
-		return
-	}
+	cs := h.Zacrypt.GetCurrencies()
 	out := make([]map[string]any, 0, len(cs))
 	for _, cur := range cs {
 		if cur.Hidden == 1 || cur.Maintenance {
@@ -64,18 +58,23 @@ func (h *Handler) Currencies(c *gin.Context) {
 			"cid":      cur.Cid,
 			"currency": cur.Currency,
 			"name":     cur.Name,
-			// Ikon disajikan statis dari public/, bukan URL eksternal.
 			"icon":     "/crypto-icons/" + code + ".svg",
-			"priceUsd": cur.PriceUSD,
 		})
 	}
 	util.OK(c, out)
 }
 
-// Status GET /payments/:orderId/status — status pembayaran publik
-// untuk halaman payment donor (pending / paid / expired / cancelled).
-// Jika masih pending, cek ulang status operation di Plisio (reconcile)
-// sehingga halaman payment update walau tanpa webhook.
+func isOperationFullyPaid(op *zacrypt.Operation) bool {
+	if op == nil {
+		return false
+	}
+	expAmt, err1 := strconv.ParseFloat(op.Amount, 64)
+	recAmt, err2 := strconv.ParseFloat(op.ReceivedAmount, 64)
+	pendAmt, _ := strconv.ParseFloat(op.PendingAmount, 64)
+	return err1 == nil && err2 == nil && expAmt > 0 && recAmt >= expAmt && pendAmt <= 0
+}
+
+// Status GET /payments/:orderId/status — public payment status & live Zacrypt reconciliation.
 func (h *Handler) Status(c *gin.Context) {
 	orderID := c.Param("orderId")
 
@@ -85,14 +84,14 @@ func (h *Handler) Status(c *gin.Context) {
 		return
 	}
 
-	var plisioStatus, pendingAmount, receivedAmount string
+	var gatewayStatus, pendingAmount, receivedAmount, overpaidAmount string
 
-	// Reconcile: masih pending + ada txn_id + Plisio terkonfigurasi.
+	// Reconcile pending payments directly against Zacrypt white-label API.
 	if payment.Status == models.PaymentStatusPending &&
 		payment.TransactionID != nil &&
 		*payment.TransactionID != "" &&
-		plisio.IsConfigured(h.Plisio) {
-		op, err := h.Plisio.GetOperation(*payment.TransactionID)
+		zacrypt.IsConfigured(h.Zacrypt) {
+		op, err := h.Zacrypt.GetOperation(c.Request.Context(), *payment.TransactionID)
 		if err != nil {
 			logger.From(c).Warn("payment.reconcile_error",
 				"order_id", orderID,
@@ -100,54 +99,39 @@ func (h *Handler) Status(c *gin.Context) {
 				"error", err.Error(),
 			)
 		} else if op != nil {
-			plisioStatus = op.Status
+			gatewayStatus = op.Status
 			pendingAmount = op.PendingAmount
 			receivedAmount = op.ReceivedAmount
+			overpaidAmount = op.OverpaidAmount
 			logger.From(c).Info("payment.reconcile",
 				"order_id", orderID,
 				"txn_id", *payment.TransactionID,
-				"plisio_status", op.Status,
+				"gateway_status", op.Status,
 				"amount", op.Amount,
 				"currency", op.Currency,
 			)
 			switch op.Status {
-			case "completed":
-				info := settlementInfo{
-					OrderID:       orderID,
-					TransactionID: *payment.TransactionID,
-					PaymentType:   op.Currency,
-					CryptoAmount:  op.Amount,
-					Raw: map[string]any{
-						"status":       op.Status,
-						"order_number": orderID,
-						"txn_id":       *payment.TransactionID,
-						"amount":       op.Amount,
-						"currency":     op.Currency,
-					},
-				}
-				if err := h.settle(payment, info); err != nil {
-					logger.From(c).Error("payment.reconcile_error", "order_id", orderID, "error", err)
-				}
-				h.DB.Where("order_id = ?", orderID).First(&payment)
-			case "mismatch":
-				// HANYA settle mismatch apabila merupakan OVERPAYMENT (received >= expected > 0 dan pending == 0).
-				// Mencegah serangan underpayment (kirim $0.01 pada invoice $10,000).
-				expAmt, err1 := strconv.ParseFloat(op.Amount, 64)
-				recAmt, err2 := strconv.ParseFloat(op.ReceivedAmount, 64)
-				pendAmt, _ := strconv.ParseFloat(op.PendingAmount, 64)
-				if err1 == nil && err2 == nil && expAmt > 0 && recAmt >= expAmt && pendAmt <= 0 {
+			case "detected", "confirming", "confirmed", "overpaid":
+				if isOperationFullyPaid(op) {
+					paidAmt := op.ReceivedAmount
+					if paidAmt == "" {
+						paidAmt = op.Amount
+					}
 					info := settlementInfo{
 						OrderID:       orderID,
 						TransactionID: *payment.TransactionID,
-						PaymentType:   op.Currency,
-						CryptoAmount:  op.ReceivedAmount,
+						PaymentType:   "BTC",
+						CryptoAmount:  paidAmt,
 						Raw: map[string]any{
 							"status":          op.Status,
 							"order_number":    orderID,
 							"txn_id":          *payment.TransactionID,
 							"amount":          op.Amount,
 							"received_amount": op.ReceivedAmount,
-							"currency":        op.Currency,
+							"pending_amount":  op.PendingAmount,
+							"overpaid_amount": op.OverpaidAmount,
+							"wallet_hash":     op.DepositAddress,
+							"currency":        "BTC",
 						},
 					}
 					if err := h.settle(payment, info); err != nil {
@@ -155,7 +139,7 @@ func (h *Handler) Status(c *gin.Context) {
 					}
 					h.DB.Where("order_id = ?", orderID).First(&payment)
 				} else {
-					logger.From(c).Warn("payment.underpaid_mismatch_blocked",
+					logger.From(c).Warn("payment.underpaid_settle_blocked",
 						"order_id", orderID,
 						"expected", op.Amount,
 						"received", op.ReceivedAmount,
@@ -163,16 +147,16 @@ func (h *Handler) Status(c *gin.Context) {
 					)
 				}
 			case "expired":
-				h.expire(payment, settlementInfo{OrderID: orderID, TransactionID: *payment.TransactionID})
+				_ = h.expire(payment, settlementInfo{OrderID: orderID, TransactionID: *payment.TransactionID, Raw: op})
 				h.DB.Where("order_id = ?", orderID).First(&payment)
-			case "cancelled", "error":
-				h.cancel(payment, settlementInfo{OrderID: orderID, TransactionID: *payment.TransactionID})
+			case "failed", "cancelled":
+				_ = h.cancel(payment, settlementInfo{OrderID: orderID, TransactionID: *payment.TransactionID, Raw: op})
 				h.DB.Where("order_id = ?", orderID).First(&payment)
 			}
 		}
 	}
 
-	// Parsing raw_response Plisio untuk data QR / wallet / crypto amount.
+	// Parse stored Zacrypt invoice metadata for QR / deposit address / amounts.
 	var qrCode, walletHash, cryptoAmount, currency string
 	var raw map[string]any
 	if json.Unmarshal([]byte(payment.RawResponse), &raw) == nil {
@@ -182,10 +166,13 @@ func (h *Handler) Status(c *gin.Context) {
 		}
 		qrCode = toString(data["qr_code"])
 		walletHash = toString(data["wallet_hash"])
+		if walletHash == "" {
+			walletHash = toString(data["deposit_address"])
+		}
 		cryptoAmount = toString(data["amount"])
 		currency = toString(data["currency"])
-		if plisioStatus == "" {
-			plisioStatus = toString(data["status"])
+		if gatewayStatus == "" {
+			gatewayStatus = toString(data["status"])
 		}
 		if pendingAmount == "" {
 			pendingAmount = toString(data["pending_amount"])
@@ -193,28 +180,45 @@ func (h *Handler) Status(c *gin.Context) {
 		if receivedAmount == "" {
 			receivedAmount = toString(data["received_amount"])
 		}
+		if overpaidAmount == "" {
+			overpaidAmount = toString(data["overpaid_amount"])
+		}
+	}
+	if !strings.HasPrefix(qrCode, "data:image/") {
+		if qrCode != "" {
+			qrCode = zacrypt.QRDataURI(qrCode, 256)
+		} else if walletHash != "" {
+			qrCode = zacrypt.QRDataURI(walletHash, 256)
+		}
 	}
 	if currency == "" {
 		currency = payment.PaymentType
+	}
+	if currency == "" {
+		currency = "BTC"
 	}
 
 	util.OK(c, gin.H{
 		"orderId":        payment.OrderID,
 		"status":         payment.Status,
-		"gatewayStatus":   plisioStatus,
+		"gatewayStatus":  gatewayStatus,
 		"currency":       currency,
 		"cryptoAmount":   cryptoAmount,
 		"pendingAmount":  pendingAmount,
 		"receivedAmount": receivedAmount,
+		"overpaidAmount": overpaidAmount,
 		"walletHash":     walletHash,
 		"qrCode":         qrCode,
 		"grossAmount":    payment.GrossAmount,
 	})
 }
 
-// DevBackfill — memperbaiki data lama: mengisi crypto_amount + currency pada
-// donation PAID dari operation Plisio. Jalan di dalam container (IP ter-whitelist).
+// DevBackfill reconciles historical PAID donations from Zacrypt.
 func (h *Handler) DevBackfill(c *gin.Context) {
+	if !zacrypt.IsConfigured(h.Zacrypt) {
+		util.Error(c, http.StatusServiceUnavailable, "payment gateway is not configured")
+		return
+	}
 	var payments []models.PaymentTransaction
 	if err := h.DB.Where("status = ?", models.PaymentStatusPaid).Find(&payments).Error; err != nil {
 		util.InternalError(c, "failed to load payments")
@@ -222,10 +226,10 @@ func (h *Handler) DevBackfill(c *gin.Context) {
 	}
 	updated := 0
 	for _, p := range payments {
-		if p.TransactionID == nil || *p.TransactionID == "" || strings.HasPrefix(*p.TransactionID, "MOCK-") {
+		if p.TransactionID == nil || *p.TransactionID == "" || strings.HasPrefix(*p.TransactionID, "MOCK-") || strings.HasPrefix(*p.TransactionID, "SIM-") {
 			continue
 		}
-		op, err := h.Plisio.GetOperation(*p.TransactionID)
+		op, err := h.Zacrypt.GetOperation(c.Request.Context(), *p.TransactionID)
 		if err != nil || op == nil {
 			logger.From(c).Warn("backfill.skip", "txn", *p.TransactionID, "error", err)
 			continue
@@ -241,84 +245,117 @@ func (h *Handler) DevBackfill(c *gin.Context) {
 	util.OK(c, gin.H{"updated": updated})
 }
 
-// WebhookPlisio memproses callback pembayaran crypto dari Plisio.
-// Wajib: verify HMAC, lookup order, idempotency, seluruh update finansial
-// dalam satu database transaction.
-func (h *Handler) WebhookPlisio(c *gin.Context) {
+// WebhookCrypto handles signed HMAC-SHA256 webhook callbacks from Zacrypt
+// and cross-checks live invoice state before modifying financial balances.
+func (h *Handler) WebhookCrypto(c *gin.Context) {
+	if h.Zacrypt == nil || !h.Zacrypt.HasWebhookSecret() {
+		util.Error(c, http.StatusServiceUnavailable, "webhook secret not configured")
+		return
+	}
+
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 	if err != nil {
 		util.BadRequest(c, "invalid callback")
 		return
 	}
 
-	m, err := h.Plisio.VerifyCallback(raw)
-	if err != nil {
-		logger.From(c).Warn("payment.verification_failed", "error", err)
-		util.Error(c, http.StatusBadRequest, "invalid callback")
+	sigHeader := c.GetHeader("X-Zacrypt-Signature")
+	if !h.Zacrypt.VerifyWebhookSignature(sigHeader, raw, time.Now()) {
+		logger.From(c).Warn("payment.verification_failed", "reason", "invalid signature")
+		util.Error(c, http.StatusUnauthorized, "invalid webhook signature")
 		return
 	}
 
-	orderNumber := toString(m["order_number"])
-	txnID := toString(m["txn_id"])
-	status := toString(m["status"])
-	currency := toString(m["currency"])
-	if orderNumber == "" {
-		util.BadRequest(c, "order_number missing")
+	evt, err := zacrypt.ParseWebhookEvent(raw)
+	if err != nil {
+		logger.From(c).Warn("payment.webhook_parse_failed", "error", err)
+		util.BadRequest(c, "invalid webhook payload")
 		return
 	}
 
 	var payment models.PaymentTransaction
-	if err := h.DB.Where("order_id = ?", orderNumber).First(&payment).Error; err != nil {
-		logger.From(c).Warn("payment.unknown_order", "order_number", orderNumber)
+	if evt.Data.ExternalID != "" {
+		err = h.DB.Where("order_id = ?", evt.Data.ExternalID).First(&payment).Error
+	}
+	if (evt.Data.ExternalID == "" || err != nil) && evt.Data.InvoiceID != "" {
+		err = h.DB.Where("transaction_id = ?", evt.Data.InvoiceID).First(&payment).Error
+	}
+	if err != nil {
+		logger.From(c).Warn("payment.unknown_order", "order_id", evt.Data.ExternalID, "invoice_id", evt.Data.InvoiceID)
 		util.Error(c, http.StatusNotFound, "order not found")
 		return
 	}
 
-	// Opsional: verifikasi nominal fiat bila dikirim Plisio.
-	if sa := toString(m["source_amount"]); sa != "" {
-		if f, err := strconv.ParseFloat(sa, 64); err == nil {
-			if int64(f) != payment.GrossAmount {
-				logger.From(c).Warn("payment.amount_mismatch", "order_number", orderNumber)
-				util.Error(c, http.StatusBadRequest, "amount mismatch")
-				return
-			}
+	invoiceID := evt.Data.InvoiceID
+	if invoiceID == "" && payment.TransactionID != nil {
+		invoiceID = *payment.TransactionID
+	}
+
+	effectiveStatus := strings.ToLower(strings.TrimSpace(evt.Data.Status))
+	paidBTC := evt.Data.BTCAmount
+	if paidBTC == "" && evt.Data.ReceivedSats > 0 {
+		paidBTC = zacrypt.SatsToBTCString(evt.Data.ReceivedSats)
+	}
+	rawPayload := any(evt)
+
+	var verifiedOp *zacrypt.Operation
+	if zacrypt.IsConfigured(h.Zacrypt) && invoiceID != "" {
+		op, opErr := h.Zacrypt.GetOperation(c.Request.Context(), invoiceID)
+		if opErr != nil {
+			logger.From(c).Warn("payment.webhook_reconcile_failed", "order_id", payment.OrderID, "invoice_id", invoiceID, "error", opErr)
+			util.Error(c, http.StatusBadGateway, "failed to verify invoice status")
+			return
 		}
+		verifiedOp = op
+		effectiveStatus = strings.ToLower(strings.TrimSpace(op.Status))
+		if op.ReceivedAmount != "" {
+			paidBTC = op.ReceivedAmount
+		} else if op.Amount != "" {
+			paidBTC = op.Amount
+		}
+		rawPayload = op
 	}
 
 	info := settlementInfo{
-		OrderID:       orderNumber,
-		TransactionID: txnID,
-		PaymentType:   currency,
-		CryptoAmount:  toString(m["amount"]),
-		Raw:           m,
+		OrderID:       payment.OrderID,
+		TransactionID: invoiceID,
+		PaymentType:   "BTC",
+		CryptoAmount:  paidBTC,
+		Raw:           rawPayload,
 	}
 
-	switch status {
-	case "completed":
-		if pendingStr := toString(m["pending_amount"]); pendingStr != "" {
-			if pendingAmt, errP := strconv.ParseFloat(pendingStr, 64); errP == nil && pendingAmt > 0 {
-				logger.From(c).Warn("payment.webhook_underpaid_completed", "order_number", orderNumber, "pending_amount", pendingStr)
-				c.JSON(http.StatusOK, gin.H{"ok": true, "ignored": "underpaid"})
+	switch effectiveStatus {
+	case "detected", "confirming", "confirmed", "overpaid":
+		if verifiedOp != nil {
+			if !isOperationFullyPaid(verifiedOp) {
+				logger.From(c).Warn("payment.webhook_underpaid_blocked", "order_id", payment.OrderID, "pending", verifiedOp.PendingAmount)
+				util.OK(c, gin.H{"status": "ignored", "reason": "underpaid"})
 				return
 			}
+		} else if evt.Data.RemainingSats > 0 || (evt.Data.RequiredSats > 0 && evt.Data.ReceivedSats < evt.Data.RequiredSats) {
+			logger.From(c).Warn("payment.webhook_underpaid_blocked", "order_id", payment.OrderID, "remaining_sats", evt.Data.RemainingSats)
+			util.OK(c, gin.H{"status": "ignored", "reason": "underpaid"})
+			return
 		}
 		err = h.settle(payment, info)
 	case "expired":
 		err = h.expire(payment, info)
-	case "cancelled", "error":
+	case "failed", "cancelled":
 		err = h.cancel(payment, info)
 	default:
-		// new / pending / pending internal — belum final.
-		logger.From(c).Info("payment.pending_update", "order_number", orderNumber, "status", status)
+		// pending / detected / confirming / underpaid / late_payment — not finalized yet.
+		logger.From(c).Info("payment.pending_update", "order_id", payment.OrderID, "status", effectiveStatus)
+		util.OK(c, gin.H{"status": "ok", "gatewayStatus": effectiveStatus})
+		return
 	}
 
 	if err != nil {
-		logger.From(c).Error("payment.webhook_error", "order_number", orderNumber, "error", err)
+		logger.From(c).Error("payment.webhook_error", "order_id", payment.OrderID, "error", err)
 		util.InternalError(c, "internal error")
 		return
 	}
 
-	logger.From(c).Info("payment.webhook", "order_number", orderNumber, "status", status)
+	logger.From(c).Info("payment.webhook", "order_id", payment.OrderID, "status", effectiveStatus)
 	util.OK(c, gin.H{"status": "ok"})
 }
 
@@ -389,6 +426,9 @@ func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error
 		if err := tx.Where("user_id = ?", donation.UserID).First(&setting).Error; err == nil {
 			if setting.DefaultDuration > 0 {
 				media.Duration = setting.DefaultDuration
+			}
+			if donation.Amount >= 30000 {
+				media.Duration = int((donation.Amount / 30000) * 100)
 			}
 			if len(setting.DonationTiers) > 0 && string(setting.DonationTiers) != "[]" && string(setting.DonationTiers) != "null" {
 				var tiers []struct {

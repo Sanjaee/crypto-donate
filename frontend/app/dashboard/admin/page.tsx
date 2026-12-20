@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { serverApi } from "@/lib/api";
-import { formatUSD } from "@/lib/format";
+import { formatBTC } from "@/lib/format";
 import PlatformFeeCard from "@/components/platform-fee-card";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,12 +66,12 @@ export default async function AdminPage() {
           { label: "Paid Donations", value: stats?.paidDonations, admin: false },
           {
             label: "Gross Volume",
-            value: stats ? formatUSD(stats.grossVolume) : null,
+            value: stats ? formatBTC(stats.grossVolume) : null,
             admin: false,
           },
           {
             label: "Platform Revenue",
-            value: stats ? formatUSD(stats.platformRevenue) : null,
+            value: stats ? formatBTC(stats.platformRevenue) : null,
             admin: false,
           },
         ].map((s) => (
@@ -134,7 +134,7 @@ export default async function AdminPage() {
                       </Badge>
                     </TableCell>
                     <TableCell>{u.totalDonations}</TableCell>
-                    <TableCell>{formatUSD(u.totalReceived)}</TableCell>
+                    <TableCell>{formatBTC(u.totalReceived)}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {u.createdAt}
                     </TableCell>

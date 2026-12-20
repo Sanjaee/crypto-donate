@@ -3,27 +3,29 @@ services:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3000/api}
+        NEXT_PUBLIC_APP_URL: ${SAWER_LOCAL_URL:-http://localhost:3001}
+        NEXT_PUBLIC_API_URL: ${SAWER_LOCAL_URL:-http://localhost:3001}/api
         API_INTERNAL_URL: http://sawer-api:8080/api
     container_name: sawer-nextjs
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:3000"
+      - "3001:3000"
     environment:
       NODE_ENV: production
       PORT: 3000
       HOSTNAME: 0.0.0.0
       API_INTERNAL_URL: http://sawer-api:8080/api
-      AUTH_URL: ${AUTH_URL:-http://localhost:3000}
+      AUTH_URL: ${SAWER_LOCAL_URL:-http://localhost:3001}
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
       AUTH_TRUST_HOST: "true"
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN is required}
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3000/api}
+      NEXT_PUBLIC_APP_URL: ${SAWER_LOCAL_URL:-http://localhost:3001}
+      NEXT_PUBLIC_API_URL: ${SAWER_LOCAL_URL:-http://localhost:3001}/api
       NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME: ${NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME:-}
+    depends_on:
+      - api
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -42,17 +44,22 @@ services:
       APP_ENV: ${APP_ENV:-production}
       PORT: 8080
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-sawerlocal}@sawer-postgres:5432/${POSTGRES_DB:-mediashare}?sslmode=disable
-      PLISIO_API_KEY: ${PLISIO_API_KEY}
-      PLISIO_PRODUCTION: ${PLISIO_PRODUCTION:-false}
-      PLISIO_WEBHOOK_BASE_URL: ${PLISIO_WEBHOOK_BASE_URL:-http://localhost:3000}
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      PAYMENT_GATEWAY_BASE_URL: ${PAYMENT_GATEWAY_BASE_URL:-http://host.docker.internal:3000}
+      PAYMENT_GATEWAY_API_KEY: ${PAYMENT_GATEWAY_API_KEY:-}
+      PAYMENT_GATEWAY_API_SECRET: ${PAYMENT_GATEWAY_API_SECRET:-}
+      PAYMENT_GATEWAY_WEBHOOK_SECRET: ${PAYMENT_GATEWAY_WEBHOOK_SECRET:-}
+      PAYMENT_GATEWAY_WEBHOOK_BASE_URL: ${SAWER_LOCAL_URL:-http://localhost:3001}
+      NEXT_PUBLIC_APP_URL: ${SAWER_LOCAL_URL:-http://localhost:3001}
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN is required}
       PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-5}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      CORS_ORIGINS: ${SAWER_LOCAL_URL:-http://localhost:3001}
       CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -60,6 +67,8 @@ services:
     networks:
       - sawer_local
       - sawer_db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   postgres:
     image: postgres:15-alpine
@@ -71,6 +80,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-mediashare}
     volumes:
       - sawer_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-mediashare}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     security_opt:
       - no-new-privileges:true
     networks:

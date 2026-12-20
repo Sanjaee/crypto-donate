@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { clientApi } from "@/lib/api";
-import { formatUSD } from "@/lib/format";
+import { btcToSats, formatBTC, formatBTCValue } from "@/lib/format";
 import type { StreamSetting } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +22,8 @@ import { Copy, RefreshCw, MonitorPlay, ClipboardCheck, Send } from "lucide-react
 
 export default function TipChainPage() {
   const [setting, setSetting] = useState<StreamSetting | null>(null);
+  const [minInput, setMinInput] = useState("");
+  const [tierInputs, setTierInputs] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testOpen, setTestOpen] = useState(false);
@@ -37,7 +39,12 @@ export default function TipChainPage() {
   const load = useCallback(async () => {
     try {
       const s = await clientApi<StreamSetting>("/stream-settings");
-      setSetting(s);
+      const normalizedMin = Math.max(s.minimumDonation || 30000, 30000);
+      setSetting({ ...s, minimumDonation: normalizedMin });
+      setMinInput(formatBTCValue(normalizedMin));
+      setTierInputs(
+        (s.donationTiers || []).map((t) => formatBTCValue(t.amount || 30000)),
+      );
     } catch {
       toast.error("Failed to load data");
     }
@@ -173,18 +180,29 @@ export default function TipChainPage() {
         <CardContent className="space-y-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label>Minimum Donation (USD)</Label>
+              <Label>Minimum Donation (BTC)</Label>
               <Input
-                type="number"
-                step="0.01"
-                min={0}
-                value={setting.minimumDonation / 100}
-                onChange={(e) =>
-                  setSetting({ ...setting, minimumDonation: Math.round(Number(e.target.value) * 100) })
-                }
+                type="text"
+                inputMode="decimal"
+                value={minInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!/^[0-9]*[.,]?[0-9]{0,8}$/.test(val)) return;
+                  setMinInput(val);
+                  setSetting({
+                    ...setting,
+                    minimumDonation: btcToSats(val),
+                  });
+                }}
+                onBlur={() => {
+                  const clamped = Math.max(setting.minimumDonation, 30000);
+                  setSetting({ ...setting, minimumDonation: clamped });
+                  setMinInput(formatBTCValue(clamped));
+                }}
+                placeholder="0.00030000"
               />
               <p className="text-xs text-muted-foreground">
-                Currently {formatUSD(setting.minimumDonation)}
+                Currently {formatBTC(setting.minimumDonation)}
               </p>
             </div>
             <div className="space-y-1.5">
@@ -211,8 +229,9 @@ export default function TipChainPage() {
                   if (current.length < 5) {
                     setSetting({
                       ...setting,
-                      donationTiers: [...current, { amount: 100, duration: 60 }],
+                      donationTiers: [...current, { amount: 30000, duration: 100 }],
                     });
+                    setTierInputs((prev) => [...prev, formatBTCValue(30000)]);
                   }
                 }}
                 disabled={(setting.donationTiers?.length || 0) >= 5}
@@ -223,19 +242,36 @@ export default function TipChainPage() {
             {(setting.donationTiers || []).map((tier, index) => (
               <div key={index} className="flex items-center gap-2">
                 <div className="flex-1 space-y-1.5">
-                  <Label className="text-xs">Amount</Label>
+                  <Label className="text-xs">Amount (BTC)</Label>
                   <Input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={tier.amount / 100}
+                    type="text"
+                    inputMode="decimal"
+                    value={tierInputs[index] ?? formatBTCValue(tier.amount)}
                     onChange={(e) => {
+                      const val = e.target.value;
+                      if (!/^[0-9]*[.,]?[0-9]{0,8}$/.test(val)) return;
+                      setTierInputs((prev) => {
+                        const next = [...prev];
+                        next[index] = val;
+                        return next;
+                      });
                       const newTiers = [...(setting.donationTiers || [])];
-                      newTiers[index] = { ...tier, amount: Math.round(Number(e.target.value) * 100) };
+                      newTiers[index] = { ...tier, amount: btcToSats(val) };
                       setSetting({ ...setting, donationTiers: newTiers });
                     }}
+                    onBlur={() => {
+                      const clamped = Math.max(tier.amount, 30000);
+                      const newTiers = [...(setting.donationTiers || [])];
+                      newTiers[index] = { ...tier, amount: clamped };
+                      setSetting({ ...setting, donationTiers: newTiers });
+                      setTierInputs((prev) => {
+                        const next = [...prev];
+                        next[index] = formatBTCValue(clamped);
+                        return next;
+                      });
+                    }}
                   />
-                  <p className="text-[10px] text-muted-foreground">{formatUSD(tier.amount)}</p>
+                  <p className="text-[10px] text-muted-foreground">{formatBTC(tier.amount)}</p>
                 </div>
                 <div className="flex-1 space-y-1.5">
                   <Label className="text-xs">Duration (seconds)</Label>
@@ -259,6 +295,11 @@ export default function TipChainPage() {
                     const newTiers = [...(setting.donationTiers || [])];
                     newTiers.splice(index, 1);
                     setSetting({ ...setting, donationTiers: newTiers });
+                    setTierInputs((prev) => {
+                      const next = [...prev];
+                      next.splice(index, 1);
+                      return next;
+                    });
                   }}
                 >
                   <span className="sr-only">Remove</span>

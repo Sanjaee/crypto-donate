@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { publicApi } from "@/lib/api";
-import { formatUSD } from "@/lib/format";
+import { formatBTC } from "@/lib/format";
 import { SiteFooter } from "@/components/site-footer";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +36,7 @@ type PaymentStatus = {
   cryptoAmount?: string;
   pendingAmount?: string;
   receivedAmount?: string;
+  overpaidAmount?: string;
   walletHash?: string;
   qrCode?: string;
   grossAmount: number;
@@ -90,14 +91,23 @@ export default function PaymentPage() {
   const isExpired = data?.status === "EXPIRED";
   const isCancelled = data?.status === "CANCELLED";
 
-  // Tentukan layar.
+  // Determine UI screen state (note: Zacrypt uses "pending" for brand-new unpaid invoices).
   let screen: "loading" | "error" | "success" | "expired" | "qr" | "processing" | "partial";
   if (error) screen = "error";
   else if (loading && !data) screen = "loading";
   else if (isPaid) screen = "success";
   else if (isExpired || isCancelled) screen = "expired";
-  else if (received > 0 && pendingRemaining > 0 && pendingRemaining < required) screen = "partial";
-  else if (received > 0 || ps === "pending" || ps === "pending internal") screen = "processing";
+  else if (
+    ps === "underpaid" ||
+    (received > 0 && pendingRemaining > 0 && pendingRemaining < required)
+  )
+    screen = "partial";
+  else if (
+    ps === "detected" ||
+    ps === "confirming" ||
+    (received > 0 && pendingRemaining <= 0)
+  )
+    screen = "processing";
   else screen = "qr";
 
   async function copyAddress() {
@@ -174,6 +184,11 @@ export default function PaymentPage() {
               </p>
               <div className="mt-4 rounded-lg bg-background px-4 py-2 text-sm font-semibold">
                 {data?.cryptoAmount || "—"} {data?.currency || "BTC"}
+                {num(data?.overpaidAmount) > 0 && (
+                  <p className="mt-1 text-xs font-normal text-muted-foreground">
+                    Includes {num(data?.overpaidAmount).toFixed(8)} {data?.currency || "BTC"} overpayment.
+                  </p>
+                )}
               </div>
               <div className="mt-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -238,7 +253,7 @@ export default function PaymentPage() {
                 </p>
                 {data.grossAmount > 0 && (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Total {formatUSD(data.grossAmount)} includes platform fee.
+                    Total {formatBTC(data.grossAmount)} includes platform fee.
                   </p>
                 )}
               </div>

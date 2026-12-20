@@ -208,13 +208,14 @@ func createUserWithDefaults(db *gorm.DB, user *models.User) error {
 			if err := tx.Create(user).Error; err != nil {
 				return err
 			}
-			wallet := &models.Wallet{UserID: user.ID, Balance: 0, Currency: "USD"}
+			wallet := &models.Wallet{UserID: user.ID, Balance: 0, Currency: "BTC"}
 			if err := tx.Create(wallet).Error; err != nil {
 				return err
 			}
 			settings := &models.StreamSetting{
-				UserID:    user.ID,
-				StreamKey: randomHex(32),
+				UserID:          user.ID,
+				StreamKey:       randomHex(32),
+				MinimumDonation: 30000,
 			}
 			return tx.Create(settings).Error
 		})

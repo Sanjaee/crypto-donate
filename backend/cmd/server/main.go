@@ -26,13 +26,13 @@ import (
 	"mediashare/backend/internal/middleware"
 	"mediashare/backend/internal/models"
 	"mediashare/backend/internal/payments"
-	"mediashare/backend/internal/plisio"
 	"mediashare/backend/internal/realtime"
 	"mediashare/backend/internal/streamsettings"
 	"mediashare/backend/internal/users"
 	"mediashare/backend/internal/wallets"
 	"mediashare/backend/internal/widgets"
 	"mediashare/backend/internal/withdrawals"
+	"mediashare/backend/internal/zacrypt"
 )
 
 func main() {
@@ -67,9 +67,14 @@ func main() {
 	ensureDefaultStreamSettings(db)
 	promoteAdmins(db, cfg.AdminEmails)
 
-	plisioClient := plisio.New(cfg.PlisioAPIKey, cfg.PlisioBaseURL)
+	zacryptClient := zacrypt.New(
+		cfg.PaymentGatewayAPIKey,
+		cfg.PaymentGatewayAPISecret,
+		cfg.PaymentGatewayWebhookSecret,
+		cfg.PaymentGatewayBaseURL,
+	)
 
-	r := setupRouter(cfg, db, plisioClient)
+	r := setupRouter(cfg, db, zacryptClient)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -98,7 +103,7 @@ func main() {
 	slog.Info("server stopped")
 }
 
-func setupRouter(cfg *config.Config, db *gorm.DB, plisioClient *plisio.Client) *gin.Engine {
+func setupRouter(cfg *config.Config, db *gorm.DB, zacryptClient *zacrypt.Client) *gin.Engine {
 	if cfg.AppEnv == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -127,21 +132,21 @@ func setupRouter(cfg *config.Config, db *gorm.DB, plisioClient *plisio.Client) *
 
 	authH := &auth.Handler{DB: db, AdminEmails: cfg.AdminEmails}
 	usersH := &users.Handler{DB: db}
-	donationsH := &donations.Handler{DB: db, Plisio: plisioClient, Config: cfg}
-	paymentsH := &payments.Handler{DB: db, Plisio: plisioClient, Hub: hub}
+	donationsH := &donations.Handler{DB: db, Zacrypt: zacryptClient, Config: cfg}
+	paymentsH := &payments.Handler{DB: db, Zacrypt: zacryptClient, Hub: hub}
 	walletsH := &wallets.Handler{DB: db}
 	mediaH := &media.Handler{DB: db, Hub: hub}
 	widgetsH := &widgets.Handler{DB: db, Hub: hub, PublicBaseURL: cfg.PublicBaseURL}
 	settingsH := &streamsettings.Handler{DB: db}
 	adminH := &admin.Handler{DB: db}
-	withdrawalsH := &withdrawals.Handler{DB: db, Plisio: plisioClient}
+	withdrawalsH := &withdrawals.Handler{DB: db, Zacrypt: zacryptClient}
 
 	// ---- Public (rate limited) ----
 	api.GET("/users/:username", middleware.RateLimit(120, time.Minute), usersH.PublicProfile)
 	api.POST("/donations", middleware.RateLimit(10, time.Minute), donationsH.Create)
 
-	// ---- Plisio webhook (HMAC verified, rate limited) ----
-	api.POST("/webhooks/plisio", middleware.RateLimit(120, time.Minute), paymentsH.WebhookPlisio)
+	// ---- Zacrypt webhook (HMAC-SHA256 verified + live cross-check, rate limited) ----
+	api.POST("/webhooks/crypto", middleware.RateLimit(120, time.Minute), paymentsH.WebhookCrypto)
 
 	// ---- Daftar metode pembayaran crypto ----
 	api.GET("/payments/currencies", middleware.RateLimit(60, time.Minute), paymentsH.Currencies)
@@ -214,8 +219,11 @@ func setupRouter(cfg *config.Config, db *gorm.DB, plisioClient *plisio.Client) *
 	return r
 }
 
-// ensureDefaultStreamSettings membuat stream setting untuk user yang belum punya.
+// ensureDefaultStreamSettings ensures every user has BTC wallet currency and >= 30000 sats minimum donation.
 func ensureDefaultStreamSettings(db *gorm.DB) {
+	db.Model(&models.Wallet{}).Where("currency <> ?", "BTC").Update("currency", "BTC")
+	db.Model(&models.StreamSetting{}).Where("minimum_donation < ?", 30000).Update("minimum_donation", 30000)
+
 	var users []models.User
 	db.Find(&users)
 	for _, u := range users {
@@ -225,7 +233,7 @@ func ensureDefaultStreamSettings(db *gorm.DB) {
 			db.Create(&models.StreamSetting{
 				UserID:          u.ID,
 				StreamKey:       randomHex(32),
-				MinimumDonation: 100,
+				MinimumDonation: 30000,
 				DefaultDuration: 10,
 				YouTubeEnabled:  true,
 				TikTokEnabled:   true,

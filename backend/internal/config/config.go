@@ -10,12 +10,13 @@ type Config struct {
 	Port        string
 	DatabaseURL string
 
-	PlisioAPIKey      string
-	PlisioBaseURL     string
-	PlisioProduction  bool
-	PublicBaseURL     string
-	PlisioWebhookBase string
-	AdminEmails       []string
+	PaymentGatewayAPIKey        string
+	PaymentGatewayAPISecret     string
+	PaymentGatewayWebhookSecret string
+	PaymentGatewayBaseURL       string
+	PaymentGatewayWebhookBase   string
+	PublicBaseURL               string
+	AdminEmails                 []string
 
 	InternalAPIToken string
 	CORSOrigins      []string
@@ -26,29 +27,36 @@ type Config struct {
 }
 
 func Load() *Config {
-	prod := getEnvBool("PLISIO_PRODUCTION", false)
-	// Plisio memakai host yang sama untuk sandbox & production
-	// (dibedakan oleh tipe API key). Default selalu api.plisio.net.
-	base := getEnv("PLISIO_BASE_URL", "")
+	base := firstNonEmptyEnv("PAYMENT_GATEWAY_BASE_URL", "ZACRYPT_BASE_URL")
 	if base == "" {
-		base = "https://api.plisio.net/api/v1"
+		base = "http://localhost:3000"
 	}
 	return &Config{
-		AppEnv:              getEnv("APP_ENV", "development"),
-		Port:                getEnv("PORT", "8080"),
-		DatabaseURL:         getEnv("DATABASE_URL", ""),
-		PlisioAPIKey:        getEnv("PLISIO_API_KEY", ""),
-		PlisioBaseURL:       base,
-		PlisioProduction:    prod,
-		PublicBaseURL:       getEnv("NEXT_PUBLIC_APP_URL", "http://localhost"),
-		PlisioWebhookBase:   getEnv("PLISIO_WEBHOOK_BASE_URL", ""),
-		AdminEmails:         splitCSV(getEnv("ADMIN_EMAILS", "")),
-		InternalAPIToken:    getEnv("INTERNAL_API_TOKEN", ""),
-		CORSOrigins:         splitCSV(getEnv("CORS_ORIGINS", "http://localhost:3000")),
-		CloudinaryCloudName: getEnv("CLOUDINARY_CLOUD_NAME", ""),
-		CloudinaryAPIKey:    getEnv("CLOUDINARY_API_KEY", ""),
-		CloudinaryAPISecret: getEnv("CLOUDINARY_API_SECRET", ""),
+		AppEnv:                      getEnv("APP_ENV", "development"),
+		Port:                        getEnv("PORT", "8080"),
+		DatabaseURL:                 getEnv("DATABASE_URL", ""),
+		PaymentGatewayAPIKey:        firstNonEmptyEnv("PAYMENT_GATEWAY_API_KEY", "ZACRYPT_API_KEY"),
+		PaymentGatewayAPISecret:     firstNonEmptyEnv("PAYMENT_GATEWAY_API_SECRET", "ZACRYPT_API_SECRET"),
+		PaymentGatewayWebhookSecret: firstNonEmptyEnv("PAYMENT_GATEWAY_WEBHOOK_SECRET", "ZACRYPT_WEBHOOK_SECRET"),
+		PaymentGatewayBaseURL:       base,
+		PaymentGatewayWebhookBase:   firstNonEmptyEnv("PAYMENT_GATEWAY_WEBHOOK_BASE_URL", "ZACRYPT_WEBHOOK_BASE_URL"),
+		PublicBaseURL:               getEnv("NEXT_PUBLIC_APP_URL", "http://localhost"),
+		AdminEmails:                 splitCSV(getEnv("ADMIN_EMAILS", "")),
+		InternalAPIToken:            getEnv("INTERNAL_API_TOKEN", ""),
+		CORSOrigins:                 splitCSV(getEnv("CORS_ORIGINS", "http://localhost:3000")),
+		CloudinaryCloudName:         getEnv("CLOUDINARY_CLOUD_NAME", ""),
+		CloudinaryAPIKey:            getEnv("CLOUDINARY_API_KEY", ""),
+		CloudinaryAPISecret:         getEnv("CLOUDINARY_API_SECRET", ""),
 	}
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func getEnv(key, fallback string) string {
