@@ -362,8 +362,8 @@ func parseCurrenciesResponse(body []byte) ([]Currency, error) {
 			c.Cid = c.Currency
 		}
 		if strings.TrimSpace(c.Code) == "" {
-			if c.Currency == "USDC" && strings.EqualFold(c.Chain, "solana") {
-				c.Code = "USDC_SOL"
+			if (c.Currency == "USDC" || c.Currency == "USDT") && strings.EqualFold(c.Chain, "solana") {
+				c.Code = c.Currency + "_SOL"
 			} else {
 				c.Code = c.Currency
 			}
@@ -371,8 +371,10 @@ func parseCurrenciesResponse(body []byte) ([]Currency, error) {
 			c.Code = strings.ToUpper(strings.TrimSpace(c.Code))
 		}
 		if strings.TrimSpace(c.Chain) == "" {
-			if c.Currency == "SOL" || c.Currency == "USDC" {
+			if c.Currency == "SOL" || c.Currency == "USDC" || c.Currency == "USDT" {
 				c.Chain = "solana"
+			} else if c.Currency == "HYPE" {
+				c.Chain = "hyperevm"
 			} else {
 				c.Chain = "bitcoin"
 			}
@@ -444,6 +446,18 @@ func (c *Client) ResolveCurrency(ctx context.Context, requested string) (*Curren
 			}
 		}
 	}
+	if target == "USDT" || target == "USDT_SOL" {
+		for i := range coins {
+			coin := coins[i]
+			if !coin.Enabled || coin.Hidden == 1 || coin.Maintenance {
+				continue
+			}
+			if strings.EqualFold(coin.Currency, "USDT") || strings.EqualFold(coin.Code, "USDT_SOL") {
+				selected := coin
+				return &selected, coins, nil
+			}
+		}
+	}
 	return nil, coins, &APIError{
 		StatusCode: http.StatusBadRequest,
 		Code:       "unsupported_currency",
@@ -465,16 +479,18 @@ func (c *Client) CreateInvoice(ctx context.Context, p CreateInvoiceParams) (*Inv
 	selectedChain := strings.ToLower(strings.TrimSpace(selected.Chain))
 	selectedAsset := strings.ToUpper(strings.TrimSpace(selected.Currency))
 	if selectedChain == "" {
-		if selectedAsset == "SOL" || selectedAsset == "USDC" {
+		if selectedAsset == "SOL" || selectedAsset == "USDC" || selectedAsset == "USDT" {
 			selectedChain = "solana"
+		} else if selectedAsset == "HYPE" {
+			selectedChain = "hyperevm"
 		} else {
 			selectedChain = "bitcoin"
 		}
 	}
 	coinCode := strings.ToUpper(strings.TrimSpace(selected.Code))
 	if coinCode == "" {
-		if selectedAsset == "USDC" && selectedChain == "solana" {
-			coinCode = "USDC_SOL"
+		if (selectedAsset == "USDC" || selectedAsset == "USDT") && selectedChain == "solana" {
+			coinCode = selectedAsset + "_SOL"
 		} else {
 			coinCode = selectedAsset
 		}
@@ -513,7 +529,7 @@ func (c *Client) CreateInvoice(ctx context.Context, p CreateInvoiceParams) (*Inv
 		return nil, err
 	}
 
-	if selectedChain == "solana" {
+	if selectedChain == "solana" || selectedChain == "hyperevm" {
 		return parseSolanaInvoiceResponse(body, coinCode, selectedAsset, p.AmountUSDCents)
 	}
 	return parseBitcoinInvoiceResponse(body, coinCode, fallbackBTC, p.AmountUSDCents)
@@ -623,9 +639,21 @@ func parseSolanaInvoiceResponse(body []byte, code, fallbackAsset string, amountU
 	if asset == "" {
 		asset = fallbackAsset
 	}
+	chain := strings.ToLower(strings.TrimSpace(resp.Chain))
+	if chain == "" {
+		if asset == "HYPE" {
+			chain = "hyperevm"
+		} else {
+			chain = "solana"
+		}
+	}
 	qrURI := resp.QR
 	if qrURI == "" {
-		qrURI = fmt.Sprintf("solana:%s?amount=%s", resp.ReceivingAddress, amt)
+		if chain == "hyperevm" {
+			qrURI = fmt.Sprintf("ethereum:%s", resp.ReceivingAddress)
+		} else {
+			qrURI = fmt.Sprintf("solana:%s?amount=%s", resp.ReceivingAddress, amt)
+		}
 	}
 	status := strings.ToLower(resp.Status)
 	if status == "" {
@@ -638,7 +666,7 @@ func parseSolanaInvoiceResponse(body []byte, code, fallbackAsset string, amountU
 
 	return &Invoice{
 		TxnID:         invID,
-		Chain:         "solana",
+		Chain:         chain,
 		Code:          code,
 		Amount:        amt,
 		PendingAmount: amt,
@@ -694,10 +722,10 @@ func (c *Client) GetOperation(ctx context.Context, invoiceID string) (*Operation
 		return nil, errors.New("zacrypt operation: missing status")
 	}
 
-	if strings.EqualFold(rec.Chain, "solana") || rec.ReceivingAddress != "" {
+	if strings.EqualFold(rec.Chain, "solana") || strings.EqualFold(rec.Chain, "hyperevm") || rec.ReceivingAddress != "" {
 		dec := rec.Decimals
 		if dec <= 0 {
-			if strings.EqualFold(rec.Asset, "USDC") {
+			if strings.EqualFold(rec.Asset, "USDC") || strings.EqualFold(rec.Asset, "USDT") {
 				dec = 6
 			} else {
 				dec = 9
@@ -719,8 +747,12 @@ func (c *Client) GetOperation(ctx context.Context, invoiceID string) (*Operation
 		if asset == "" {
 			asset = "SOL"
 		}
+		opChain := strings.ToLower(strings.TrimSpace(rec.Chain))
+		if opChain == "" {
+			opChain = "solana"
+		}
 		return &Operation{
-			Chain:           "solana",
+			Chain:           opChain,
 			Status:          strings.ToLower(rec.Status),
 			Amount:          amt,
 			PendingAmount:   formatBaseUnits(remUnits, dec),

@@ -49,7 +49,9 @@ const num = (s?: string) => parseFloat(s ?? "") || 0;
 
 function iconForCurrency(currency?: string, chain?: string): string {
   const cur = (currency || "BTC").toUpperCase();
-  if (cur === "USDC" && chain === "solana") return "/crypto-icons/USDC_SOL.svg";
+  if ((cur === "USDC" || cur === "USDT") && chain === "solana") {
+    return `/crypto-icons/${cur}_SOL.svg`;
+  }
   return `/crypto-icons/${cur}.svg`;
 }
 

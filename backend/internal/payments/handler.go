@@ -243,8 +243,10 @@ func (h *Handler) Status(c *gin.Context) {
 		currency = "BTC"
 	}
 	if chain == "" {
-		if strings.EqualFold(currency, "SOL") || strings.EqualFold(currency, "USDC") {
+		if strings.EqualFold(currency, "SOL") || strings.EqualFold(currency, "USDC") || strings.EqualFold(currency, "USDT") {
 			chain = "solana"
+		} else if strings.EqualFold(currency, "HYPE") {
+			chain = "hyperevm"
 		} else {
 			chain = "bitcoin"
 		}

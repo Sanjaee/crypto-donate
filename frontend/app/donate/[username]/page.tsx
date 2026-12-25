@@ -253,7 +253,7 @@ export default function DonatePage() {
           <CardHeader>
             <CardTitle>Send Support</CardTitle>
             <CardDescription>
-              Minimum {formatUSD(minRequired)} · Pay with BTC, SOL, or USDC
+              Minimum {formatUSD(minRequired)} · Pay with BTC, SOL, USDC, USDT, or HYPE
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -335,14 +335,18 @@ export default function DonatePage() {
                       : "No payment currencies available right now."}
                   </div>
                 ) : (
-                  <div className="grid gap-2.5 sm:grid-cols-3">
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                     {currencies.map((coin) => {
                       const isSelected = coin.code === selectedCode;
                       const belowMin = coin.meets_minimum === false;
                       const iconSrc =
                         coin.icon || `/crypto-icons/${coin.code || coin.currency}.svg`;
                       const chainLabel =
-                        coin.chain === "solana" ? "Solana" : "Bitcoin";
+                        coin.chain === "solana"
+                          ? "Solana"
+                          : coin.chain === "hyperevm"
+                            ? "HyperEVM"
+                            : "Bitcoin";
                       return (
                         <button
                           key={coin.code}

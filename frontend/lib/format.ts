@@ -40,7 +40,7 @@ export function formatCryptoString(
   currency?: string,
 ): string {
   const cur = (currency || "BTC").toUpperCase();
-  const fallbackDecimals = cur === "BTC" ? 8 : cur === "USDC" ? 2 : 6;
+  const fallbackDecimals = cur === "BTC" ? 8 : cur === "USDC" || cur === "USDT" ? 2 : 6;
   if (typeof amount === "string") {
     const trimmed = amount.trim();
     if (trimmed !== "" && /^[0-9]+(\.[0-9]+)?$/.test(trimmed)) {

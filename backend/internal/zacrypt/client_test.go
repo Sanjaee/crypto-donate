@@ -74,6 +74,19 @@ func sampleCurrenciesPayload(amountUSD string) map[string]any {
 			"price_usd":             "1.00",
 			"price_usd_numeric":     1.0,
 		},
+		{
+			"code":                  "USDT_SOL",
+			"currency":              "USDT",
+			"symbol":                "USDT",
+			"chain":                 "solana",
+			"asset":                 "USDT",
+			"name":                  "Tether USD (Solana)",
+			"decimals":              6,
+			"enabled":               true,
+			"white_label_supported": true,
+			"price_usd":             "1.00",
+			"price_usd_numeric":     1.0,
+		},
 	}
 	if amountUSD != "" {
 		list[0]["estimated_amount"] = "0.00002000"
@@ -88,6 +101,10 @@ func sampleCurrenciesPayload(amountUSD string) map[string]any {
 		list[2]["estimated_units"] = 1_000_000
 		list[2]["meets_minimum"] = true
 		list[2]["quote_available"] = true
+		list[3]["estimated_amount"] = "1.00"
+		list[3]["estimated_units"] = 1_000_000
+		list[3]["meets_minimum"] = true
+		list[3]["quote_available"] = true
 	}
 	return map[string]any{"currencies": list}
 }
@@ -113,11 +130,14 @@ func TestFetchCurrenciesAndCaching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchCurrencies error: %v", err)
 	}
-	if len(coins) != 3 {
-		t.Fatalf("expected 3 currencies, got %d", len(coins))
+	if len(coins) != 4 {
+		t.Fatalf("expected 4 currencies, got %d", len(coins))
 	}
 	if coins[2].Code != "USDC_SOL" || coins[2].Icon != "/crypto-icons/USDC_SOL.svg" {
 		t.Fatalf("unexpected USDC_SOL normalization: %+v", coins[2])
+	}
+	if coins[3].Code != "USDT_SOL" || coins[3].Icon != "/crypto-icons/USDT_SOL.svg" {
+		t.Fatalf("unexpected USDT_SOL normalization: %+v", coins[3])
 	}
 
 	// Second call should hit cache.
@@ -206,6 +226,17 @@ func TestCreateInvoiceMultiChain(t *testing.T) {
 				"usd_amount":        "5.00",
 				"usd_rate":          1.0,
 			})
+		case "USDT_SOL":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":                "inv_usdt",
+				"chain":             "solana",
+				"asset":             "USDT",
+				"status":            "pending",
+				"amount":            "5.00",
+				"receiving_address": "9Cr8imaw1Nb8s9KEzNTbhonPwhAVjdcVEJtaCTWqeSeV",
+				"usd_amount":        "5.00",
+				"usd_rate":          1.0,
+			})
 		default:
 			t.Fatalf("unexpected code: %v", body["code"])
 		}
@@ -245,6 +276,16 @@ func TestCreateInvoiceMultiChain(t *testing.T) {
 	})
 	if err != nil || usdcInv.TxnID != "inv_usdc" || usdcInv.Chain != "solana" || usdcInv.Currency != "USDC" || usdcInv.Amount != "5.00" {
 		t.Fatalf("unexpected USDC invoice: %+v err=%v", usdcInv, err)
+	}
+
+	usdtInv, err := c.CreateInvoice(context.Background(), CreateInvoiceParams{
+		OrderNumber:    "DON-USDT",
+		AmountUSDCents: 500,
+		CurrencyCode:   "USDT_SOL",
+		Description:    "Tip USDT",
+	})
+	if err != nil || usdtInv.TxnID != "inv_usdt" || usdtInv.Chain != "solana" || usdtInv.Currency != "USDT" || usdtInv.Amount != "5.00" {
+		t.Fatalf("unexpected USDT invoice: %+v err=%v", usdtInv, err)
 	}
 }
 
