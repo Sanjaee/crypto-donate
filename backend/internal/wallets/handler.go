@@ -62,7 +62,7 @@ func (h *Handler) Summary(c *gin.Context) {
 		Pending:        pending,
 		TotalReceived:  received,
 		Currency:       wallet.Currency,
-		PlatformFeePct: models.GetPlatformFee(h.DB),
+		PlatformFeePct: 0,
 	})
 }
 

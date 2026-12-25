@@ -125,7 +125,7 @@ export default async function LandingPage() {
               </div>
               <div className="absolute -right-4 -top-4 hidden rotate-6 rounded-xl border bg-background px-4 py-3 shadow-lg sm:block">
                 <p className="text-xs text-muted-foreground">Payment via</p>
-                <p className="font-bold text-primary">Bitcoin ✓</p>
+                <p className="font-bold text-primary">BTC · SOL · USDC ✓</p>
               </div>
             </div>
           </div>
@@ -174,7 +174,7 @@ export default async function LandingPage() {
               {
                 icon: Wallet,
                 title: "Wallet Ledger",
-                desc: "Every credit and fee is recorded. Your balance is always transparent and auditable.",
+                desc: "Every credit is recorded. Your balance is always transparent and auditable.",
               },
               {
                 icon: Tv,

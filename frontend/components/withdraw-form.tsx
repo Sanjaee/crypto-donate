@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { clientApi } from "@/lib/api";
-import { btcToSats, formatBTC, formatBTCValue } from "@/lib/format";
-import type { Withdrawal } from "@/types";
+import { clientApi, publicApi } from "@/lib/api";
+import { formatUSD, formatUSDValue, usdToCents } from "@/lib/format";
+import type { CryptoCurrency, Withdrawal } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { Loader2, Send, Copy } from "lucide-react";
 
-const MIN_WITHDRAW = 1000;
+const MIN_WITHDRAW_CENTS = 100; // $1.00 USD
 
 const statusVariant: Record<
   string,
@@ -35,36 +35,60 @@ const statusVariant: Record<
 
 export default function WithdrawForm() {
   const [balance, setBalance] = useState(0);
-  const [feePct, setFeePct] = useState(0);
-  const [amount, setAmount] = useState(MIN_WITHDRAW);
-  const [amountInput, setAmountInput] = useState(formatBTCValue(MIN_WITHDRAW));
+  const [amount, setAmount] = useState(MIN_WITHDRAW_CENTS);
+  const [amountInput, setAmountInput] = useState(formatUSDValue(MIN_WITHDRAW_CENTS));
+  const [estimatedBTC, setEstimatedBTC] = useState<string>("");
+  const [quoteLoading, setQuoteLoading] = useState(false);
   const [address, setAddress] = useState("");
   const [history, setHistory] = useState<Withdrawal[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   useEffect(() => {
-    clientApi<{
-      balance: number;
-      platformFeePct?: number;
-    }>("/wallet")
-      .then((w) => {
-        setBalance(w.balance);
-        setFeePct(w.platformFeePct ?? 0);
-      })
+    clientApi<{ balance: number }>("/wallet")
+      .then((w) => setBalance(w.balance))
       .catch(() => {});
     clientApi<Withdrawal[]>("/withdrawals")
       .then((list) => setHistory(list))
       .catch(() => {});
   }, []);
 
-  const platformFee = Math.floor((amount * feePct) / 100);
-  const netAmount = Math.max(amount - platformFee, 0);
+  // Fetch live BTC conversion estimate from Zacrypt whenever withdrawal USD amount changes.
+  useEffect(() => {
+    if (amount < MIN_WITHDRAW_CENTS) {
+      setEstimatedBTC("");
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setQuoteLoading(true);
+      publicApi<CryptoCurrency[]>(
+        `/payments/currencies?amount_usd=${encodeURIComponent(formatUSDValue(amount))}`,
+      )
+        .then((list) => {
+          if (cancelled) return;
+          const btc = list.find(
+            (c) => c.code === "BTC" || c.currency === "BTC",
+          );
+          setEstimatedBTC(btc?.estimated_amount || "");
+        })
+        .catch(() => {
+          if (!cancelled) setEstimatedBTC("");
+        })
+        .finally(() => {
+          if (!cancelled) setQuoteLoading(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [amount]);
 
   function handleAmountChange(val: string) {
-    if (!/^[0-9]*[.,]?[0-9]{0,8}$/.test(val)) return;
+    if (!/^[0-9]*[.,]?[0-9]{0,2}$/.test(val)) return;
     setAmountInput(val);
-    setAmount(btcToSats(val));
+    setAmount(usdToCents(val));
   }
 
   function openConfirm(e: React.FormEvent<HTMLFormElement>) {
@@ -73,14 +97,8 @@ export default function WithdrawForm() {
       toast.error("Please fill in your Bitcoin destination address");
       return;
     }
-    if (amount < MIN_WITHDRAW) {
-      toast.error(`Minimum withdrawal is ${formatBTC(MIN_WITHDRAW)}`);
-      return;
-    }
-    if (netAmount < MIN_WITHDRAW) {
-      toast.error(
-        `Net withdrawal after fee must be at least ${formatBTC(MIN_WITHDRAW)}`,
-      );
+    if (amount < MIN_WITHDRAW_CENTS) {
+      toast.error(`Minimum withdrawal is ${formatUSD(MIN_WITHDRAW_CENTS)}`);
       return;
     }
     if (amount > balance) {
@@ -122,22 +140,22 @@ export default function WithdrawForm() {
     <div className="grid gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Withdraw Bitcoin</CardTitle>
+          <CardTitle className="text-base">Withdraw Balance</CardTitle>
         </CardHeader>
         <CardContent>
           <form onSubmit={openConfirm} className="space-y-4">
             <div className="rounded-lg bg-muted p-3 text-sm">
               Available balance:{" "}
-              <span className="font-bold text-[#F7931A]">
-                {formatBTC(balance)}
+              <span className="font-bold text-primary">
+                {formatUSD(balance)}
               </span>
             </div>
 
             <div className="space-y-1.5">
-              <Label>Amount (BTC)</Label>
+              <Label>Amount (USD)</Label>
               <div className="relative">
-                <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-semibold text-[#F7931A]">
-                  ₿
+                <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-semibold text-primary">
+                  $
                 </span>
                 <Input
                   type="text"
@@ -145,17 +163,28 @@ export default function WithdrawForm() {
                   value={amountInput}
                   onChange={(e) => handleAmountChange(e.target.value)}
                   onBlur={() => {
-                    if (amount > 0) setAmountInput(formatBTCValue(amount));
+                    if (amount > 0) setAmountInput(formatUSDValue(amount));
                   }}
-                  placeholder="0.00001000"
+                  placeholder="1.00"
                   className="pl-7 pr-14"
                 />
                 <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-semibold text-muted-foreground">
-                  BTC
+                  USD
                 </span>
               </div>
               <p className="text-xs text-muted-foreground">
-                You receive {formatBTC(netAmount)} after {feePct}% platform fee.
+                {quoteLoading ? (
+                  "Calculating live BTC payout..."
+                ) : estimatedBTC ? (
+                  <>
+                    Estimated payout:{" "}
+                    <span className="font-mono font-semibold text-foreground">
+                      ≈ {estimatedBTC} BTC
+                    </span>
+                  </>
+                ) : (
+                  "Converted to BTC at live Zacrypt rate."
+                )}
               </p>
             </div>
 
@@ -182,8 +211,8 @@ export default function WithdrawForm() {
               )}
             </Button>
             <p className="text-xs text-muted-foreground">
-              Platform fee ({feePct}%) is deducted from the amount. Balance is
-              held once the withdrawal request is submitted.
+              Balance is held once the withdrawal request is submitted. Network
+              fees are handled in Zacrypt.
             </p>
           </form>
         </CardContent>
@@ -194,27 +223,33 @@ export default function WithdrawForm() {
           <DialogHeader>
             <DialogTitle>Confirm withdrawal</DialogTitle>
             <DialogDescription>
-              Review the Bitcoin amounts before sending.
+              Review the withdrawal details before submitting.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 rounded-lg border p-4 text-sm">
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Withdraw</span>
-              <span className="font-semibold">{formatBTC(amount)}</span>
+              <span className="font-semibold">{formatUSD(amount)}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Estimated payout</span>
+              <span className="font-mono font-semibold text-primary">
+                {estimatedBTC ? `≈ ${estimatedBTC} BTC` : "Live BTC rate"}
+              </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">
-                Platform fee ({feePct}%)
+                TipChain platform fee
               </span>
-              <span className="font-semibold text-destructive">
-                -{formatBTC(platformFee)}
+              <span className="text-xs font-medium text-emerald-600">
+                None (handled by Zacrypt)
               </span>
             </div>
-            <div className="flex items-center justify-between border-t pt-2">
-              <span className="font-medium">You receive</span>
-              <span className="font-bold text-primary">
-                {formatBTC(netAmount)}
-              </span>
+            <div className="border-t pt-2">
+              <p className="text-xs text-muted-foreground">To address</p>
+              <code className="mt-0.5 block break-all text-xs font-semibold">
+                {address.trim()}
+              </code>
             </div>
           </div>
           <DialogFooter className="gap-2 sm:justify-end">
@@ -263,7 +298,7 @@ export default function WithdrawForm() {
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">
-                      {formatBTC(w.amount)}
+                      {formatUSD(w.amount)}
                     </span>
                     <Badge variant={statusVariant[w.status] ?? "secondary"}>
                       {w.status}
@@ -273,7 +308,7 @@ export default function WithdrawForm() {
                     <code className="break-all">{w.toAddress}</code>
                     {w.cryptoAmount && (
                       <span className="shrink-0">
-                        ({w.cryptoAmount} BTC)
+                        ({w.cryptoAmount} {w.currency})
                       </span>
                     )}
                   </div>

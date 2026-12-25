@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	minWithdrawSats = int64(1000)            // 0.00001000 BTC
-	maxWithdrawSats = int64(100_000_000_000) // 1000.00000000 BTC
-	maxPending      = 3
+	minWithdrawCents = int64(100)        // $1.00 USD
+	maxWithdrawCents = int64(10_000_000) // $100,000.00 USD
+	maxPending       = 3
 )
 
 var (
@@ -36,14 +36,14 @@ type Handler struct {
 }
 
 type createRequest struct {
-	Amount    int64  `json:"amount" binding:"required"`
+	Amount    int64  `json:"amount" binding:"required"` // integer USD cents
 	Currency  string `json:"currency"`
 	ToAddress string `json:"toAddress" binding:"required"`
 }
 
 type withdrawalResponse struct {
 	ID           string `json:"id"`
-	Amount       int64  `json:"amount"`
+	Amount       int64  `json:"amount"` // USD cents
 	PlatformFee  int64  `json:"platformFee"`
 	NetAmount    int64  `json:"netAmount"`
 	Currency     string `json:"currency"`
@@ -55,9 +55,9 @@ type withdrawalResponse struct {
 	CreatedAt    string `json:"createdAt"`
 }
 
-// Create POST /withdrawals — request penarikan dengan Exchange-Grade Debit-First Escrow.
-// Saldo dikunci (SELECT ... FOR UPDATE) dan didebit ke dalam transaksi DB SEBELUM
-// memanggil API eksternal untuk mencegah Race Condition / Double-Spend attack.
+// Create POST /withdrawals — request penarikan dengan Debit-First Escrow.
+// Saldo disimpan dalam integer USD cents; konversi ke satoshi BTC dihitung
+// secara otoritatif oleh Zacrypt GET /v1/currencies?amount_usd=... tanpa platform fee TipChain.
 func (h *Handler) Create(c *gin.Context) {
 	userID, _ := c.Get("userID")
 	uid := userID.(uuid.UUID)
@@ -73,12 +73,12 @@ func (h *Handler) Create(c *gin.Context) {
 	}
 	req.ToAddress = strings.TrimSpace(req.ToAddress)
 
-	if req.Amount < minWithdrawSats {
-		util.Error(c, http.StatusBadRequest, "minimum withdrawal is "+util.FormatBTC(minWithdrawSats))
+	if req.Amount < minWithdrawCents {
+		util.Error(c, http.StatusBadRequest, "minimum withdrawal is "+util.FormatUSD(minWithdrawCents))
 		return
 	}
-	if req.Amount > maxWithdrawSats {
-		util.Error(c, http.StatusBadRequest, "maximum withdrawal is "+util.FormatBTC(maxWithdrawSats))
+	if req.Amount > maxWithdrawCents {
+		util.Error(c, http.StatusBadRequest, "maximum withdrawal is "+util.FormatUSD(maxWithdrawCents))
 		return
 	}
 	if req.Currency != "BTC" {
@@ -94,21 +94,47 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	platformFee := req.Amount * models.GetPlatformFee(h.DB) / 100
-	netAmount := req.Amount - platformFee
-	if netAmount < zacrypt.MinInvoiceSats {
-		util.Error(c, http.StatusBadRequest, "net withdrawal amount after fee must be at least "+util.FormatBTC(zacrypt.MinInvoiceSats))
+	// No TipChain platform fee — handled non-custodially by Zacrypt.
+	platformFee := int64(0)
+	netAmount := req.Amount
+	usdStr := util.USDCentsToString(netAmount)
+
+	coins, quoteErr := h.Zacrypt.FetchCurrenciesForUSD(c.Request.Context(), usdStr)
+	if quoteErr != nil {
+		logger.From(c).Warn("withdraw.quote_failed", "amount_usd", usdStr, "error", quoteErr)
+		util.Error(c, http.StatusServiceUnavailable, "failed to fetch live BTC conversion rate")
+		return
+	}
+	var btcCoin *zacrypt.Currency
+	for i := range coins {
+		if strings.EqualFold(coins[i].Code, "BTC") || strings.EqualFold(coins[i].Currency, "BTC") {
+			btcCoin = &coins[i]
+			break
+		}
+	}
+	if btcCoin == nil || (btcCoin.QuoteAvailable != nil && !*btcCoin.QuoteAvailable) || btcCoin.EstimatedUnits <= 0 {
+		util.Error(c, http.StatusServiceUnavailable, "BTC quote is currently unavailable")
+		return
+	}
+	if btcCoin.EstimatedUnits < zacrypt.MinInvoiceSats {
+		msg := "withdrawal amount is below minimum BTC payout (" + util.FormatBTC(zacrypt.MinInvoiceSats) + ")"
+		if btcCoin.MinAmountUSD != "" {
+			msg = "minimum BTC withdrawal is approximately $" + btcCoin.MinAmountUSD + " USD"
+		}
+		util.Error(c, http.StatusBadRequest, msg)
 		return
 	}
 
-	amountSats := netAmount
-	cryptoAmountStr := zacrypt.SatsToBTCString(amountSats)
+	amountSats := btcCoin.EstimatedUnits
+	cryptoAmountStr := btcCoin.EstimatedAmount
+	if cryptoAmountStr == "" {
+		cryptoAmountStr = zacrypt.SatsToBTCString(amountSats)
+	}
 
 	var err error
 	var w *models.Withdrawal
 
-	// STEP 1: Kunci baris Wallet (FOR UPDATE), rekonsiliasi buku besar (ledger),
-	// cek antrian pending, dan DEBIT saldo terlebih dahulu (Escrow Hold).
+	// STEP 1: Lock Wallet (FOR UPDATE), verify ledger, check pending limit, debit USD cents atomically.
 	err = h.DB.Transaction(func(tx *gorm.DB) error {
 		var wl models.Wallet
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -116,7 +142,6 @@ func (h *Handler) Create(c *gin.Context) {
 			return err
 		}
 
-		// Verifikasi integritas saldo terhadap ledger (SUM CREDIT - SUM DEBIT)
 		var ledgerBalance int64
 		if err := tx.Model(&models.WalletTransaction{}).
 			Where("wallet_id = ?", wl.ID).
@@ -146,13 +171,14 @@ func (h *Handler) Create(c *gin.Context) {
 		}
 
 		w = &models.Withdrawal{
-			UserID:      uid,
-			Amount:      req.Amount,
-			PlatformFee: platformFee,
-			NetAmount:   netAmount,
-			Currency:    req.Currency,
-			ToAddress:   req.ToAddress,
-			Status:      models.WithdrawalProcessing,
+			UserID:       uid,
+			Amount:       req.Amount,
+			PlatformFee:  platformFee,
+			NetAmount:    netAmount,
+			Currency:     req.Currency,
+			CryptoAmount: cryptoAmountStr,
+			ToAddress:    req.ToAddress,
+			Status:       models.WithdrawalProcessing,
 		}
 		if err := tx.Create(w).Error; err != nil {
 			return err
@@ -201,7 +227,6 @@ func (h *Handler) Create(c *gin.Context) {
 		if apiErr.Error() != "" {
 			msg = apiErr.Error()
 		}
-		// Only auto-refund if Zacrypt explicitly returned an HTTP APIError before creating a withdrawal record.
 		var zacryptAPIErr *zacrypt.APIError
 		isDefinitiveRejection := errors.As(apiErr, &zacryptAPIErr) && (res == nil || res.ID == "")
 		if isDefinitiveRejection {
@@ -242,13 +267,13 @@ func (h *Handler) Create(c *gin.Context) {
 					"error_message": trimErr(msg),
 				}).Error
 			})
-			logger.From(c).Warn("withdraw.api_rejected_refunded", "user_id", uid, "amount", req.Amount, "error", msg)
+			logger.From(c).Warn("withdraw.api_rejected_refunded", "user_id", uid, "amount_cents", req.Amount, "error", msg)
 			h.audit(uid, w, "FAILED")
-			util.Error(c, http.StatusBadGateway, "withdrawal rejected by provider")
+			// Return 503 (never 502) so Cloudflare preserves JSON error body.
+			util.Error(c, http.StatusServiceUnavailable, "withdrawal rejected by provider")
 			return
 		}
 
-		// Keep PROCESSING on ambiguous network timeouts to prevent double-spend until reconciled.
 		h.DB.Model(w).Update("error_message", trimErr("pending verification: "+msg))
 		logger.From(c).Error("withdraw.ambiguous_state_held", "user_id", uid, "withdrawal_id", w.ID, "error", msg)
 		h.audit(uid, w, "PROCESSING_HELD")
@@ -256,8 +281,7 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	// STEP 3: Zacrypt created a non-custodial PSBT request (pending_signature).
-	// Remain PROCESSING until locally signed and broadcast in the Zacrypt dashboard.
+	// STEP 3: Update withdrawal record with Zacrypt PSBT metadata.
 	finalStatus := models.WithdrawalProcessing
 	auditEvent := "REQUESTED"
 	if res.Status == "broadcasted" || res.Status == "confirmed" {
@@ -285,7 +309,7 @@ func (h *Handler) Create(c *gin.Context) {
 	w.TxURL = res.TxURL
 
 	h.audit(uid, w, auditEvent)
-	logger.From(c).Info("withdraw.requested", "user_id", uid, "amount", req.Amount, "currency", req.Currency, "gateway_status", res.Status)
+	logger.From(c).Info("withdraw.requested", "user_id", uid, "amount_cents", req.Amount, "amount_sats", amountSats, "currency", req.Currency, "gateway_status", res.Status)
 
 	util.Created(c, toResponse(w))
 }
@@ -348,25 +372,12 @@ func validAddress(currency, addr string) bool {
 	}
 	switch strings.ToUpper(currency) {
 	case "BTC":
-		// Support mainnet (bc1 / 1 / 3) as well as Signet/Testnet/Regtest (tb1 / bcrt1 / m / n / 2)
 		if regexp.MustCompile(`^(bc1|tb1|bcrt1)[a-zA-HJ-NP-Z0-9]{25,87}$`).MatchString(addr) {
 			return true
 		}
 		return regexp.MustCompile(`^[13mn2][a-km-zA-HJ-NP-Z1-9]{25,34}$`).MatchString(addr)
-	case "ETH", "USDC", "USDT":
-		return regexp.MustCompile(`^0x[a-fA-F0-9]{40}$`).MatchString(addr)
-	case "LTC":
-		return regexp.MustCompile(`^[LM3][a-km-zA-HJ-NP-Z1-9]{26,33}$`).MatchString(addr)
-	case "BCH":
-		return regexp.MustCompile(`^[pq][a-zA-HJ-NP-Z0-9]{41}$`).MatchString(addr)
-	case "DOGE":
-		return regexp.MustCompile(`^D[a-zA0-9]{33}$`).MatchString(addr)
-	case "XRP":
-		return regexp.MustCompile(`^r[a-zA-Z0-9]{24,34}$`).MatchString(addr)
 	case "SOL":
 		return regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{32,44}$`).MatchString(addr)
-	case "BNB":
-		return regexp.MustCompile(`^bnb1[a-zA-HJ-NP-Z0-9]{38}$`).MatchString(addr)
 	default:
 		return regexp.MustCompile(`^[a-zA-Z0-9]{25,100}$`).MatchString(addr)
 	}

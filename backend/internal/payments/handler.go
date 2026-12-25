@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -32,35 +33,48 @@ type Handler struct {
 type settlementInfo struct {
 	OrderID       string
 	TransactionID string // Zacrypt invoice_id
-	PaymentType   string // BTC
-	CryptoAmount  string // BTC amount paid
+	PaymentType   string // BTC / SOL / USDC
+	CryptoAmount  string // exact crypto amount paid
 	Raw           any
 }
 
-// Currencies GET /payments/currencies — returns pure BTC white-label checkout method.
+// Currencies GET /payments/currencies — dynamic white-label currencies from Zacrypt
+// (with optional server-side USD -> crypto calculation via ?amount_usd=1.00).
 func (h *Handler) Currencies(c *gin.Context) {
 	if !zacrypt.IsConfigured(h.Zacrypt) {
-		logger.From(c).Warn("zacrypt not configured; currencies empty")
-		util.OK(c, []any{})
+		util.Error(c, http.StatusServiceUnavailable, "payment gateway is not configured")
 		return
 	}
-	cs := h.Zacrypt.GetCurrencies()
-	out := make([]map[string]any, 0, len(cs))
+
+	amountUSD := strings.TrimSpace(c.Query("amount_usd"))
+	if amountUSD != "" {
+		parsed, err := strconv.ParseFloat(amountUSD, 64)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed <= 0 {
+			util.BadRequest(c, "amount_usd must be a positive decimal number")
+			return
+		}
+	}
+
+	cs, err := h.Zacrypt.FetchCurrenciesForUSD(c.Request.Context(), amountUSD)
+	if err != nil {
+		logger.From(c).Error("payment.fetch_currencies_failed", "error", err.Error())
+		msg := "Payment gateway currencies unavailable: " + err.Error()
+		if strings.Contains(err.Error(), "401") {
+			msg = "Payment gateway API key is invalid or missing."
+		}
+		// Return 503 (never 502) so Cloudflare preserves JSON error body.
+		util.Error(c, http.StatusServiceUnavailable, msg)
+		return
+	}
+
+	out := make([]zacrypt.Currency, 0, len(cs))
 	for _, cur := range cs {
-		if cur.Hidden == 1 || cur.Maintenance {
+		if !cur.Enabled || cur.Hidden == 1 || cur.Maintenance {
 			continue
 		}
-		code := cur.Currency
-		if code == "" {
-			code = cur.Cid
-		}
-		out = append(out, map[string]any{
-			"cid":      cur.Cid,
-			"currency": cur.Currency,
-			"name":     cur.Name,
-			"icon":     "/crypto-icons/" + code + ".svg",
-		})
+		out = append(out, cur)
 	}
+	c.Header("Cache-Control", "no-store")
 	util.OK(c, out)
 }
 
@@ -68,10 +82,15 @@ func isOperationFullyPaid(op *zacrypt.Operation) bool {
 	if op == nil {
 		return false
 	}
-	expAmt, err1 := strconv.ParseFloat(op.Amount, 64)
-	recAmt, err2 := strconv.ParseFloat(op.ReceivedAmount, 64)
-	pendAmt, _ := strconv.ParseFloat(op.PendingAmount, 64)
-	return err1 == nil && err2 == nil && expAmt > 0 && recAmt >= expAmt && pendAmt <= 0
+	expAmt, err1 := strconv.ParseFloat(strings.TrimSpace(op.Amount), 64)
+	recAmt, err2 := strconv.ParseFloat(strings.TrimSpace(op.ReceivedAmount), 64)
+	pendAmt, _ := strconv.ParseFloat(strings.TrimSpace(op.PendingAmount), 64)
+	if err1 == nil && err2 == nil && expAmt > 0 {
+		return recAmt >= expAmt && pendAmt <= 0
+	}
+	// If Zacrypt marks settled without numeric strings, still require non-positive pending.
+	st := strings.ToLower(strings.TrimSpace(op.Status))
+	return (st == "settled" || st == "confirmed") && pendAmt <= 0 && err2 == nil && recAmt > 0
 }
 
 // Status GET /payments/:orderId/status — public payment status & live Zacrypt reconciliation.
@@ -84,7 +103,8 @@ func (h *Handler) Status(c *gin.Context) {
 		return
 	}
 
-	var gatewayStatus, pendingAmount, receivedAmount, overpaidAmount string
+	var gatewayStatus, pendingAmount, receivedAmount, overpaidAmount, chain, usdAmount string
+	var usdRate float64
 
 	// Reconcile pending payments directly against Zacrypt white-label API.
 	if payment.Status == models.PaymentStatusPending &&
@@ -103,26 +123,38 @@ func (h *Handler) Status(c *gin.Context) {
 			pendingAmount = op.PendingAmount
 			receivedAmount = op.ReceivedAmount
 			overpaidAmount = op.OverpaidAmount
+			chain = op.Chain
+			usdAmount = op.USDAmount
+			usdRate = op.USDRate
 			logger.From(c).Info("payment.reconcile",
 				"order_id", orderID,
 				"txn_id", *payment.TransactionID,
 				"gateway_status", op.Status,
 				"amount", op.Amount,
 				"currency", op.Currency,
+				"chain", op.Chain,
 			)
 			switch op.Status {
-			case "detected", "confirming", "confirmed", "overpaid":
+			case "detected", "confirming", "confirmed", "settled", "overpaid":
 				if isOperationFullyPaid(op) {
 					paidAmt := op.ReceivedAmount
 					if paidAmt == "" {
 						paidAmt = op.Amount
 					}
+					opCurrency := strings.ToUpper(strings.TrimSpace(op.Currency))
+					if opCurrency == "" {
+						opCurrency = strings.ToUpper(strings.TrimSpace(payment.PaymentType))
+					}
+					if opCurrency == "" {
+						opCurrency = "BTC"
+					}
 					info := settlementInfo{
 						OrderID:       orderID,
 						TransactionID: *payment.TransactionID,
-						PaymentType:   "BTC",
+						PaymentType:   opCurrency,
 						CryptoAmount:  paidAmt,
 						Raw: map[string]any{
+							"chain":           op.Chain,
 							"status":          op.Status,
 							"order_number":    orderID,
 							"txn_id":          *payment.TransactionID,
@@ -131,7 +163,9 @@ func (h *Handler) Status(c *gin.Context) {
 							"pending_amount":  op.PendingAmount,
 							"overpaid_amount": op.OverpaidAmount,
 							"wallet_hash":     op.DepositAddress,
-							"currency":        "BTC",
+							"currency":        opCurrency,
+							"usd_amount":      op.USDAmount,
+							"usd_rate":        op.USDRate,
 						},
 					}
 					if err := h.settle(payment, info); err != nil {
@@ -171,6 +205,17 @@ func (h *Handler) Status(c *gin.Context) {
 		}
 		cryptoAmount = toString(data["amount"])
 		currency = toString(data["currency"])
+		if chain == "" {
+			chain = toString(data["chain"])
+		}
+		if usdAmount == "" {
+			usdAmount = toString(data["usd_amount"])
+		}
+		if usdRate == 0 {
+			if r, ok := data["usd_rate"].(float64); ok {
+				usdRate = r
+			}
+		}
 		if gatewayStatus == "" {
 			gatewayStatus = toString(data["status"])
 		}
@@ -197,16 +242,29 @@ func (h *Handler) Status(c *gin.Context) {
 	if currency == "" {
 		currency = "BTC"
 	}
+	if chain == "" {
+		if strings.EqualFold(currency, "SOL") || strings.EqualFold(currency, "USDC") {
+			chain = "solana"
+		} else {
+			chain = "bitcoin"
+		}
+	}
+	if usdAmount == "" && payment.GrossAmount > 0 {
+		usdAmount = util.USDCentsToString(payment.GrossAmount)
+	}
 
 	util.OK(c, gin.H{
 		"orderId":        payment.OrderID,
 		"status":         payment.Status,
 		"gatewayStatus":  gatewayStatus,
-		"currency":       currency,
+		"chain":          chain,
+		"currency":       strings.ToUpper(currency),
 		"cryptoAmount":   cryptoAmount,
 		"pendingAmount":  pendingAmount,
 		"receivedAmount": receivedAmount,
 		"overpaidAmount": overpaidAmount,
+		"usdAmount":      usdAmount,
+		"usdRate":        usdRate,
 		"walletHash":     walletHash,
 		"qrCode":         qrCode,
 		"grossAmount":    payment.GrossAmount,
@@ -292,10 +350,11 @@ func (h *Handler) WebhookCrypto(c *gin.Context) {
 	}
 
 	effectiveStatus := strings.ToLower(strings.TrimSpace(evt.Data.Status))
-	paidBTC := evt.Data.BTCAmount
-	if paidBTC == "" && evt.Data.ReceivedSats > 0 {
-		paidBTC = zacrypt.SatsToBTCString(evt.Data.ReceivedSats)
+	paidAmount := evt.Data.BTCAmount
+	if paidAmount == "" && evt.Data.ReceivedSats > 0 {
+		paidAmount = zacrypt.SatsToBTCString(evt.Data.ReceivedSats)
 	}
+	paymentType := strings.ToUpper(strings.TrimSpace(evt.Data.Asset))
 	rawPayload := any(evt)
 
 	var verifiedOp *zacrypt.Operation
@@ -303,29 +362,39 @@ func (h *Handler) WebhookCrypto(c *gin.Context) {
 		op, opErr := h.Zacrypt.GetOperation(c.Request.Context(), invoiceID)
 		if opErr != nil {
 			logger.From(c).Warn("payment.webhook_reconcile_failed", "order_id", payment.OrderID, "invoice_id", invoiceID, "error", opErr)
-			util.Error(c, http.StatusBadGateway, "failed to verify invoice status")
+			// Return 503 (never 502) so Cloudflare preserves JSON error body.
+			util.Error(c, http.StatusServiceUnavailable, "failed to verify invoice status")
 			return
 		}
 		verifiedOp = op
 		effectiveStatus = strings.ToLower(strings.TrimSpace(op.Status))
 		if op.ReceivedAmount != "" {
-			paidBTC = op.ReceivedAmount
+			paidAmount = op.ReceivedAmount
 		} else if op.Amount != "" {
-			paidBTC = op.Amount
+			paidAmount = op.Amount
+		}
+		if strings.TrimSpace(op.Currency) != "" {
+			paymentType = strings.ToUpper(strings.TrimSpace(op.Currency))
 		}
 		rawPayload = op
+	}
+	if paymentType == "" {
+		paymentType = strings.ToUpper(strings.TrimSpace(payment.PaymentType))
+	}
+	if paymentType == "" {
+		paymentType = "BTC"
 	}
 
 	info := settlementInfo{
 		OrderID:       payment.OrderID,
 		TransactionID: invoiceID,
-		PaymentType:   "BTC",
-		CryptoAmount:  paidBTC,
+		PaymentType:   paymentType,
+		CryptoAmount:  paidAmount,
 		Raw:           rawPayload,
 	}
 
 	switch effectiveStatus {
-	case "detected", "confirming", "confirmed", "overpaid":
+	case "detected", "confirming", "confirmed", "settled", "overpaid":
 		if verifiedOp != nil {
 			if !isOperationFullyPaid(verifiedOp) {
 				logger.From(c).Warn("payment.webhook_underpaid_blocked", "order_id", payment.OrderID, "pending", verifiedOp.PendingAmount)
@@ -343,7 +412,6 @@ func (h *Handler) WebhookCrypto(c *gin.Context) {
 	case "failed", "cancelled":
 		err = h.cancel(payment, info)
 	default:
-		// pending / detected / confirming / underpaid / late_payment — not finalized yet.
 		logger.From(c).Info("payment.pending_update", "order_id", payment.OrderID, "status", effectiveStatus)
 		util.OK(c, gin.H{"status": "ok", "gatewayStatus": effectiveStatus})
 		return
@@ -355,12 +423,12 @@ func (h *Handler) WebhookCrypto(c *gin.Context) {
 		return
 	}
 
-	logger.From(c).Info("payment.webhook", "order_id", payment.OrderID, "status", effectiveStatus)
+	logger.From(c).Info("payment.webhook", "order_id", payment.OrderID, "status", effectiveStatus, "currency", paymentType)
 	util.OK(c, gin.H{"status": "ok"})
 }
 
-// settle menandai payment/donation PAID, kredit wallet (ledger),
-// dan meng-queue media. Seluruhnya atomik.
+// settle marks payment/donation PAID, credits wallet (ledger),
+// and queues media atomically.
 func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error {
 	return h.DB.Transaction(func(tx *gorm.DB) error {
 		var pay models.PaymentTransaction
@@ -369,7 +437,6 @@ func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error
 			return err
 		}
 		if pay.Status == models.PaymentStatusPaid {
-			// Idempotency: webhook duplikat.
 			slog.Warn("payment.duplicate", "order_number", info.OrderID)
 			return nil
 		}
@@ -412,8 +479,6 @@ func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error
 			return err
 		}
 
-		// Selalu buat MediaItem (termasuk donation tanpa media = hanya teks),
-		// agar kartu donor tetap tampil di widget.
 		media := &models.MediaItem{
 			DonationID: donation.ID,
 			UserID:     donation.UserID,
@@ -426,9 +491,6 @@ func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error
 		if err := tx.Where("user_id = ?", donation.UserID).First(&setting).Error; err == nil {
 			if setting.DefaultDuration > 0 {
 				media.Duration = setting.DefaultDuration
-			}
-			if donation.Amount >= 30000 {
-				media.Duration = int((donation.Amount / 30000) * 100)
 			}
 			if len(setting.DonationTiers) > 0 && string(setting.DonationTiers) != "[]" && string(setting.DonationTiers) != "null" {
 				var tiers []struct {
@@ -455,17 +517,15 @@ func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error
 		}
 		slog.Info("media.queued", "media_id", media.ID, "donation_id", donation.ID)
 
-		// Notifikasi realtime ke widget yang terhubung.
 		if h.Hub != nil {
 			h.Hub.Notify(donation.UserID, []byte(`{"type":"media"}`))
 		}
 
-		slog.Info("payment.settled", "order_number", info.OrderID, "net", donation.NetAmount)
+		slog.Info("payment.settled", "order_number", info.OrderID, "net", donation.NetAmount, "currency", info.PaymentType)
 		return nil
 	})
 }
 
-// creditWallet menambah balance dengan row lock + mencatat ledger.
 func (h *Handler) creditWallet(tx *gorm.DB, userID uuid.UUID, amount int64, refID uuid.UUID, donorName string) error {
 	var wallet models.Wallet
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -513,7 +573,6 @@ func (h *Handler) updatePaymentStatus(p models.PaymentTransaction, status string
 			return err
 		}
 		if pay.Status == models.PaymentStatusPaid {
-			// Jangan downgrade payment yang sudah PAID.
 			return nil
 		}
 		now := time.Now()

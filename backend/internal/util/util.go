@@ -41,3 +41,24 @@ func FormatBTC(sats int64) string {
 	}
 	return out
 }
+
+// USDCentsToString formats integer USD cents as a 2-decimal string (e.g. 100 -> "1.00").
+func USDCentsToString(cents int64) string {
+	neg := cents < 0
+	if neg {
+		cents = -cents
+	}
+	out := fmt.Sprintf("%d.%02d", cents/100, cents%100)
+	if neg {
+		return "-" + out
+	}
+	return out
+}
+
+// FormatUSD formats integer USD cents as a human-readable USD string (e.g. 100 -> "$1.00 USD").
+func FormatUSD(cents int64) string {
+	if cents < 0 {
+		return "-$" + USDCentsToString(-cents) + " USD"
+	}
+	return "$" + USDCentsToString(cents) + " USD"
+}

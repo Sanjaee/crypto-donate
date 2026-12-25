@@ -208,14 +208,15 @@ func createUserWithDefaults(db *gorm.DB, user *models.User) error {
 			if err := tx.Create(user).Error; err != nil {
 				return err
 			}
-			wallet := &models.Wallet{UserID: user.ID, Balance: 0, Currency: "BTC"}
+			wallet := &models.Wallet{UserID: user.ID, Balance: 0, Currency: "USD"}
 			if err := tx.Create(wallet).Error; err != nil {
 				return err
 			}
 			settings := &models.StreamSetting{
 				UserID:          user.ID,
 				StreamKey:       randomHex(32),
-				MinimumDonation: 30000,
+				MinimumDonation: 100,
+				DefaultDuration: 10,
 			}
 			return tx.Create(settings).Error
 		})
@@ -254,6 +255,13 @@ func uniqueUsername(db *gorm.DB, email string) string {
 	}, strings.ToLower(base))
 	if base == "" {
 		base = "user"
+	}
+	if len(base) < 3 {
+		base = base + "_user"
+	}
+	switch base {
+	case "me", "admin", "api", "dashboard", "donate", "payment", "widgets", "guide", "login":
+		base = base + "_user"
 	}
 	if len(base) > 28 {
 		base = base[:28]

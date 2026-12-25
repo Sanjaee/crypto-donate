@@ -1,6 +1,6 @@
 import { auth } from "@/lib/auth";
 import { serverApi } from "@/lib/api";
-import { formatBTC, formatDateTime } from "@/lib/format";
+import { formatUSD, formatDateTime } from "@/lib/format";
 import type { Donation } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,7 +66,7 @@ export default async function DonationsPage() {
                       <span className="select-none"> {d.currency || "BTC"}</span>
                     </>
                   ) : (
-                    formatBTC(d.amount)
+                    formatUSD(d.amount)
                   )}
                 </p>
                 {d.message && (
@@ -74,9 +74,7 @@ export default async function DonationsPage() {
                 )}
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-2">
                   {d.mediaType && <Badge variant="outline">{d.mediaType}</Badge>}
-                  <span className="text-xs text-muted-foreground">
-                    Net {formatBTC(d.netAmount)}
-                  </span>
+                  <Badge variant="secondary">{formatUSD(d.amount)}</Badge>
                   <span className="ml-auto text-xs text-muted-foreground">
                     {formatDateTime(d.createdAt)}
                   </span>

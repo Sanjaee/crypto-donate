@@ -98,6 +98,32 @@ export type WidgetMedia = {
   duration: number;
 };
 
+export type CryptoCurrency = {
+  code: string;
+  cid: string;
+  currency: string;
+  symbol?: string;
+  chain?: string;
+  network?: string;
+  asset?: string;
+  name: string;
+  decimals?: number;
+  min_amount?: string;
+  token_mint?: string;
+  icon?: string;
+  price_usd?: string;
+  price_usd_numeric?: number;
+  change_24h_pct?: number;
+  enabled: boolean;
+  white_label_supported?: boolean;
+  estimated_amount?: string;
+  estimated_units?: number;
+  quote_amount_usd?: string;
+  min_amount_usd?: string;
+  meets_minimum?: boolean;
+  quote_available?: boolean;
+};
+
 export type Withdrawal = {
   id: string;
   amount: number;

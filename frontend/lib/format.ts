@@ -1,6 +1,54 @@
 const SATS_PER_BTC = 100_000_000;
 
-// Amounts are stored internally as integer satoshis and displayed strictly in 8-decimal BTC format.
+// USD amounts are stored internally as integer cents (e.g. 100 = $1.00 USD).
+export function formatUSDValue(cents: number | null | undefined): string {
+  if (cents === null || cents === undefined || Number.isNaN(cents)) return "0.00";
+  const neg = cents < 0;
+  const abs = Math.round(Math.abs(cents));
+  const whole = Math.floor(abs / 100);
+  const rem = abs % 100;
+  return `${neg ? "-" : ""}${whole}.${String(rem).padStart(2, "0")}`;
+}
+
+export function formatUSD(cents: number | null | undefined): string {
+  if (cents === null || cents === undefined || Number.isNaN(cents)) return "-";
+  const neg = cents < 0;
+  return `${neg ? "-" : ""}$${formatUSDValue(Math.abs(cents))} USD`;
+}
+
+export function usdToCents(usdInput: string | number): number {
+  const cleaned = String(usdInput).trim().replace(/,/g, ".");
+  if (!cleaned) return 0;
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.round(parsed * 100);
+}
+
+// Preserves exact decimal strings returned by Zacrypt; falls back to currency-appropriate precision.
+export function formatCryptoString(
+  amount: string | number | null | undefined,
+  currency?: string,
+): string {
+  const cur = (currency || "BTC").toUpperCase();
+  const fallbackDecimals = cur === "BTC" ? 8 : cur === "USDC" ? 2 : 6;
+  if (typeof amount === "string") {
+    const trimmed = amount.trim();
+    if (trimmed !== "" && /^[0-9]+(\.[0-9]+)?$/.test(trimmed)) {
+      return trimmed;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) {
+      return parsed.toFixed(fallbackDecimals);
+    }
+    return (0).toFixed(fallbackDecimals);
+  }
+  if (typeof amount === "number" && Number.isFinite(amount)) {
+    return amount.toFixed(fallbackDecimals);
+  }
+  return (0).toFixed(fallbackDecimals);
+}
+
+// Amounts stored as integer satoshis displayed in 8-decimal BTC format.
 export function formatBTCValue(sats: number | null | undefined): string {
   if (sats === null || sats === undefined || Number.isNaN(sats)) return "0.00000000";
   const neg = sats < 0;

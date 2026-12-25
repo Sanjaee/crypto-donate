@@ -3,7 +3,6 @@ package models
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,7 +63,7 @@ type Wallet struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
 	UserID    uuid.UUID `gorm:"type:uuid;uniqueIndex;not null" json:"userId"`
 	Balance   int64     `gorm:"not null;default:0" json:"balance"`
-	Currency  string    `gorm:"size:10;not null;default:BTC" json:"currency"`
+	Currency  string    `gorm:"size:10;not null;default:USD" json:"currency"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -131,7 +130,7 @@ type StreamSetting struct {
 	ID              uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
 	UserID          uuid.UUID `gorm:"type:uuid;uniqueIndex;not null" json:"userId"`
 	StreamKey       string    `gorm:"size:64;uniqueIndex;not null" json:"streamKey"`
-	MinimumDonation int64     `gorm:"not null;default:30000" json:"minimumDonation"`
+	MinimumDonation int64     `gorm:"not null;default:100" json:"minimumDonation"`
 	DefaultDuration int       `gorm:"not null;default:10" json:"defaultDuration"`
 	YouTubeEnabled  bool      `gorm:"column:youtube_enabled;not null;default:true" json:"youtubeEnabled"`
 	TikTokEnabled   bool      `gorm:"column:tiktok_enabled;not null;default:true" json:"tiktokEnabled"`
@@ -163,25 +162,14 @@ type GlobalConfig struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// GetPlatformFee mengembalikan fee persen (contoh 5 = 5%) dari config global.
-func GetPlatformFee(db *gorm.DB) int64 {
-	var cfg GlobalConfig
-	if err := db.Where("key = ?", "platform_fee_pct").First(&cfg).Error; err != nil {
-		return 5 // default 5%
-	}
-	n, _ := strconv.ParseInt(cfg.Value, 10, 64)
-	if n < 0 || n > 50 {
-		return 5
-	}
-	return n
+// GetPlatformFee always returns 0 because platform fees are handled non-custodially by Zacrypt.
+func GetPlatformFee(_ *gorm.DB) int64 {
+	return 0
 }
 
-// SetPlatformFee memperbarui fee persen.
-func SetPlatformFee(db *gorm.DB, pct int64) error {
-	if pct < 0 || pct > 50 {
-		return fmt.Errorf("fee must be 0-50%%")
-	}
-	return db.Save(&GlobalConfig{Key: "platform_fee_pct", Value: strconv.FormatInt(pct, 10), UpdatedAt: time.Now()}).Error
+// SetPlatformFee is disabled because platform fees are managed by Zacrypt payment gateway.
+func SetPlatformFee(_ *gorm.DB, _ int64) error {
+	return fmt.Errorf("platform fee is managed by Zacrypt payment gateway")
 }
 
 type Withdrawal struct {

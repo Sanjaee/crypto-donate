@@ -41,13 +41,13 @@ const STEPS = [
     icon: Gift,
     step: "4",
     title: "Receive support",
-    desc: "Supporters fill the form, pick a Bitcoin amount and optional media (YouTube, GIF, or image), then pay directly via Bitcoin (BTC).",
+    desc: "Supporters fill the form, pick a USD amount and optional media (YouTube, GIF, or image), then pay directly via BTC, SOL, or USDC.",
   },
   {
     icon: Wallet,
     step: "5",
     title: "Get paid & watch media live",
-    desc: "Once payment is confirmed by the webhook, your wallet is credited (net of the platform fee) and the media plays automatically on the widget in ~2 seconds.",
+    desc: "Once payment is confirmed by Zacrypt, your wallet is credited and the media plays automatically on the widget in ~2 seconds.",
   },
   {
     icon: Rocket,

@@ -24,7 +24,7 @@ type publicProfile struct {
 
 // PublicProfile data publik untuk halaman /donate/:username.
 func (h *Handler) PublicProfile(c *gin.Context) {
-	username := strings.ToLower(c.Param("username"))
+	username := strings.ToLower(strings.TrimSpace(c.Param("username")))
 
 	var user models.User
 	if err := h.DB.Where("username = ?", username).First(&user).Error; err != nil {
@@ -34,10 +34,10 @@ func (h *Handler) PublicProfile(c *gin.Context) {
 
 	var setting models.StreamSetting
 	if err := h.DB.Where("user_id = ?", user.ID).First(&setting).Error; err != nil {
-		setting.MinimumDonation = 30000
+		setting.MinimumDonation = 100
 	}
-	if setting.MinimumDonation < 30000 {
-		setting.MinimumDonation = 30000
+	if setting.MinimumDonation < 100 {
+		setting.MinimumDonation = 100
 	}
 
 	util.OK(c, publicProfile{

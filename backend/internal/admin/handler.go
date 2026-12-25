@@ -143,31 +143,18 @@ type updateConfigRequest struct {
 	PlatformFeePct *int64 `json:"platformFeePct"`
 }
 
-// GetConfig GET /admin/config — pengaturan platform (fee, dll).
+// GetConfig GET /admin/config — platform fee is managed by Zacrypt (always 0 here).
 func (h *Handler) GetConfig(c *gin.Context) {
 	if _, ok := h.requireAdmin(c); !ok {
 		return
 	}
-	util.OK(c, platformConfigResponse{PlatformFeePct: models.GetPlatformFee(h.DB)})
+	util.OK(c, platformConfigResponse{PlatformFeePct: 0})
 }
 
-// UpdateConfig PATCH /admin/config — ubah pengaturan platform.
+// UpdateConfig PATCH /admin/config — platform fee is managed by Zacrypt payment gateway.
 func (h *Handler) UpdateConfig(c *gin.Context) {
 	if _, ok := h.requireAdmin(c); !ok {
 		return
 	}
-	var req updateConfigRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		util.BadRequest(c, "invalid data")
-		return
-	}
-	if req.PlatformFeePct == nil {
-		util.BadRequest(c, "platformFeePct is required")
-		return
-	}
-	if err := models.SetPlatformFee(h.DB, *req.PlatformFeePct); err != nil {
-		util.BadRequest(c, err.Error())
-		return
-	}
-	util.OK(c, platformConfigResponse{PlatformFeePct: *req.PlatformFeePct})
+	util.BadRequest(c, "platform fee is managed by Zacrypt payment gateway")
 }

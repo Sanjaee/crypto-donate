@@ -1,8 +1,7 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { serverApi } from "@/lib/api";
-import { formatBTC } from "@/lib/format";
-import PlatformFeeCard from "@/components/platform-fee-card";
+import { formatUSD } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -34,7 +33,6 @@ type AdminStats = {
   totalDonations: number;
   paidDonations: number;
   grossVolume: number;
-  platformRevenue: number;
   netVolume: number;
   pendingPayments: number;
   queuedMedia: number;
@@ -56,23 +54,21 @@ export default async function AdminPage() {
       <div>
         <h1 className="text-2xl font-bold">Admin Dashboard</h1>
         <p className="text-muted-foreground">
-          All users, income, and platform statistics.
+          All users, volume, and platform statistics.
         </p>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          { label: "Total Users", value: stats?.totalUsers, admin: false },
-          { label: "Paid Donations", value: stats?.paidDonations, admin: false },
+          { label: "Total Users", value: stats?.totalUsers },
+          { label: "Paid Donations", value: stats?.paidDonations },
           {
             label: "Gross Volume",
-            value: stats ? formatBTC(stats.grossVolume) : null,
-            admin: false,
+            value: stats ? formatUSD(stats.grossVolume) : null,
           },
           {
-            label: "Platform Revenue",
-            value: stats ? formatBTC(stats.platformRevenue) : null,
-            admin: false,
+            label: "Pending Payments",
+            value: stats?.pendingPayments,
           },
         ].map((s) => (
           <Card key={s.label}>
@@ -86,10 +82,6 @@ export default async function AdminPage() {
             </CardContent>
           </Card>
         ))}
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <PlatformFeeCard />
       </div>
 
       <Card>
@@ -114,7 +106,7 @@ export default async function AdminPage() {
                   <TableHead>Email</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead>Donations</TableHead>
-                  <TableHead>Income (Net)</TableHead>
+                  <TableHead>Total Received</TableHead>
                   <TableHead>Joined</TableHead>
                 </TableRow>
               </TableHeader>
@@ -134,7 +126,7 @@ export default async function AdminPage() {
                       </Badge>
                     </TableCell>
                     <TableCell>{u.totalDonations}</TableCell>
-                    <TableCell>{formatBTC(u.totalReceived)}</TableCell>
+                    <TableCell>{formatUSD(u.totalReceived)}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {u.createdAt}
                     </TableCell>

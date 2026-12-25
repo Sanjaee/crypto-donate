@@ -3,6 +3,7 @@ package donations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,6 +19,8 @@ import (
 	"mediashare/backend/internal/zacrypt"
 )
 
+const minDonationCents = int64(100) // $1.00 USD
+
 type Handler struct {
 	DB      *gorm.DB
 	Zacrypt *zacrypt.Client
@@ -27,8 +30,8 @@ type Handler struct {
 type createDonationRequest struct {
 	Username  string `json:"username" binding:"required"`
 	DonorName string `json:"donorName" binding:"required"`
-	Amount    int64  `json:"amount" binding:"required"`
-	Currency  string `json:"currency"` // crypto: BTC, ETH, ...
+	Amount    int64  `json:"amount" binding:"required"` // integer USD cents
+	Currency  string `json:"currency"`                  // Zacrypt code: BTC, SOL, USDC_SOL
 	Message   string `json:"message"`
 	MediaType string `json:"mediaType"`
 	MediaURL  string `json:"mediaUrl"`
@@ -40,13 +43,15 @@ type createDonationResponse struct {
 	TxnID        string `json:"txnId"`
 	InvoiceURL   string `json:"invoiceUrl"`
 	QRCode       string `json:"qrCode"`
+	Chain        string `json:"chain,omitempty"`
 	Currency     string `json:"currency"`
 	CryptoAmount string `json:"cryptoAmount"`
+	USDAmount    string `json:"usdAmount,omitempty"`
 	WalletHash   string `json:"walletHash"`
 	Amount       int64  `json:"amount"`
 }
 
-// Create creates a donation + white-label Bitcoin invoice via Zacrypt.
+// Create creates a donation + white-label multi-chain invoice via Zacrypt (zero TipChain fee).
 func (h *Handler) Create(c *gin.Context) {
 	var req createDonationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -79,11 +84,11 @@ func (h *Handler) Create(c *gin.Context) {
 	}
 
 	minDonation := setting.MinimumDonation
-	if minDonation < 30000 {
-		minDonation = 30000
+	if minDonation < minDonationCents {
+		minDonation = minDonationCents
 	}
 	if req.Amount < minDonation {
-		util.Error(c, http.StatusBadRequest, "minimum amount is "+util.FormatBTC(minDonation))
+		util.Error(c, http.StatusBadRequest, "minimum amount is "+util.FormatUSD(minDonation))
 		return
 	}
 
@@ -106,10 +111,9 @@ func (h *Handler) Create(c *gin.Context) {
 		normalizedURL = normalized
 	}
 
-	// Platform fee + net amount (dihitung server, tidak dari frontend).
-	// Fee DITAMBAHKAN di atas (donor bayar amount + fee), creator terima full amount.
-	platformFee := req.Amount * models.GetPlatformFee(h.DB) / 100
-	gross := req.Amount + platformFee
+	// Platform fees are handled non-custodially by Zacrypt — no TipChain fee deducted.
+	platformFee := int64(0)
+	gross := req.Amount
 
 	donation := &models.Donation{
 		UserID:        user.ID,
@@ -128,7 +132,6 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	// Generate order_id unik (DON-...-timestamp-rand).
 	orderID := util.NextOrderID()
 
 	payment := &models.PaymentTransaction{
@@ -147,15 +150,38 @@ func (h *Handler) Create(c *gin.Context) {
 	if err != nil {
 		logger.From(c).Error("donation.create_invoice_error", "order_id", orderID, "error", err)
 		h.DB.Model(payment).Update("raw_response", mustJSON(map[string]any{"error": err.Error()}))
-		util.Error(c, http.StatusBadGateway, "failed to create crypto invoice")
+
+		var apiErr *zacrypt.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+			msg := apiErr.Message
+			if msg == "" {
+				msg = "invalid invoice request"
+			}
+			util.Error(c, http.StatusBadRequest, msg)
+			return
+		}
+		// Return 503 (never 502) so Cloudflare preserves JSON error body.
+		util.Error(c, http.StatusServiceUnavailable, "failed to create crypto invoice")
 		return
 	}
+
 	if inv != nil {
 		raw, _ := json.Marshal(inv)
+		currency := orDefault(inv.Currency, "BTC")
 		h.DB.Model(payment).Updates(map[string]any{
 			"raw_response":   string(raw),
 			"transaction_id": inv.TxnID,
+			"payment_type":   currency,
 		})
+		h.DB.Model(donation).Updates(map[string]any{
+			"currency":      currency,
+			"crypto_amount": inv.Amount,
+		})
+	}
+
+	usdAmt := inv.USDAmount
+	if usdAmt == "" {
+		usdAmt = util.USDCentsToString(gross)
 	}
 
 	util.OK(c, createDonationResponse{
@@ -164,8 +190,10 @@ func (h *Handler) Create(c *gin.Context) {
 		TxnID:        inv.TxnID,
 		InvoiceURL:   "",
 		QRCode:       qrCodeForInvoice(inv),
+		Chain:        inv.Chain,
 		Currency:     orDefault(inv.Currency, "BTC"),
 		CryptoAmount: inv.Amount,
+		USDAmount:    usdAmt,
 		WalletHash:   inv.WalletHash,
 		Amount:       gross,
 	})
@@ -190,16 +218,10 @@ func qrCodeForInvoice(inv *zacrypt.Invoice) string {
 	return ""
 }
 
-// createInvoice creates a Zacrypt pure white-label BTC invoice.
-// gross = total integer satoshis donor must pay (includes platform fee).
-func (h *Handler) createInvoice(ctx context.Context, req createDonationRequest, gross int64, orderID, username string) (*zacrypt.Invoice, error) {
+// createInvoice creates a Zacrypt pure white-label invoice from integer USD cents.
+func (h *Handler) createInvoice(ctx context.Context, req createDonationRequest, grossCents int64, orderID, username string) (*zacrypt.Invoice, error) {
 	if !zacrypt.IsConfigured(h.Zacrypt) {
 		return nil, fmt.Errorf("payment provider is not configured")
-	}
-
-	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
-	if currency != "" && currency != "BTC" {
-		return nil, fmt.Errorf("unsupported currency %s: only BTC white-label checkout is supported", currency)
 	}
 
 	desc := fmt.Sprintf("Support for %s", username)
@@ -208,9 +230,10 @@ func (h *Handler) createInvoice(ctx context.Context, req createDonationRequest, 
 	}
 
 	return h.Zacrypt.CreateInvoice(ctx, zacrypt.CreateInvoiceParams{
-		OrderNumber: orderID,
-		AmountSats:  gross,
-		Description: desc,
+		OrderNumber:    orderID,
+		AmountUSDCents: grossCents,
+		CurrencyCode:   strings.TrimSpace(req.Currency),
+		Description:    desc,
 	})
 }
 

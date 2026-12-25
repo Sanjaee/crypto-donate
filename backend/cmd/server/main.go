@@ -219,10 +219,10 @@ func setupRouter(cfg *config.Config, db *gorm.DB, zacryptClient *zacrypt.Client)
 	return r
 }
 
-// ensureDefaultStreamSettings ensures every user has BTC wallet currency and >= 30000 sats minimum donation.
+// ensureDefaultStreamSettings ensures every user has USD wallet currency and >= 100 cents ($1.00 USD) minimum donation.
 func ensureDefaultStreamSettings(db *gorm.DB) {
-	db.Model(&models.Wallet{}).Where("currency <> ?", "BTC").Update("currency", "BTC")
-	db.Model(&models.StreamSetting{}).Where("minimum_donation < ?", 30000).Update("minimum_donation", 30000)
+	db.Model(&models.Wallet{}).Where("currency <> ? AND balance = 0", "USD").Update("currency", "USD")
+	db.Model(&models.StreamSetting{}).Where("minimum_donation = ? OR minimum_donation < ?", 30000, 100).Update("minimum_donation", 100)
 
 	var users []models.User
 	db.Find(&users)
@@ -233,7 +233,7 @@ func ensureDefaultStreamSettings(db *gorm.DB) {
 			db.Create(&models.StreamSetting{
 				UserID:          u.ID,
 				StreamKey:       randomHex(32),
-				MinimumDonation: 30000,
+				MinimumDonation: 100,
 				DefaultDuration: 10,
 				YouTubeEnabled:  true,
 				TikTokEnabled:   true,

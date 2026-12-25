@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatBTC } from "@/lib/format";
+import { formatUSD } from "@/lib/format";
 import type { WidgetConfig, WidgetMedia } from "@/types";
 
 function getYouTubeEmbedUrl(url: string) {
@@ -223,7 +223,7 @@ export default function WidgetClient({
                           <span className="select-none"> {activeMedia.currency || "BTC"}</span>
                         </>
                       ) : (
-                        formatBTC(activeMedia.amount)
+                        formatUSD(activeMedia.amount)
                       )}
                     </span>
                   )}
