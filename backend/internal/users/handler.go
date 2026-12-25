@@ -16,10 +16,11 @@ type Handler struct {
 }
 
 type publicProfile struct {
-	Username    string `json:"username"`
-	Name        string `json:"name"`
-	AvatarURL   string `json:"avatarUrl"`
-	MinDonation int64  `json:"minimumDonation"`
+	Username        string `json:"username"`
+	Name            string `json:"name"`
+	AvatarURL       string `json:"avatarUrl"`
+	MinDonation     int64  `json:"minimumDonation"`
+	DefaultDuration int    `json:"defaultDuration"`
 }
 
 // PublicProfile data publik untuk halaman /donate/:username.
@@ -35,16 +36,21 @@ func (h *Handler) PublicProfile(c *gin.Context) {
 	var setting models.StreamSetting
 	if err := h.DB.Where("user_id = ?", user.ID).First(&setting).Error; err != nil {
 		setting.MinimumDonation = 100
+		setting.DefaultDuration = 10
 	}
 	if setting.MinimumDonation < 100 {
 		setting.MinimumDonation = 100
 	}
+	if setting.DefaultDuration <= 0 {
+		setting.DefaultDuration = 10
+	}
 
 	util.OK(c, publicProfile{
-		Username:    user.Username,
-		Name:        user.Name,
-		AvatarURL:   user.AvatarURL,
-		MinDonation: setting.MinimumDonation,
+		Username:        user.Username,
+		Name:            user.Name,
+		AvatarURL:       user.AvatarURL,
+		MinDonation:     setting.MinimumDonation,
+		DefaultDuration: setting.DefaultDuration,
 	})
 }
 

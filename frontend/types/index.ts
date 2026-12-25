@@ -77,6 +77,7 @@ export type PublicProfile = {
   name: string;
   avatarUrl?: string;
   minimumDonation: number;
+  defaultDuration?: number;
 };
 
 export type WidgetConfig = {

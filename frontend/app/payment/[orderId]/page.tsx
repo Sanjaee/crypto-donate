@@ -141,10 +141,11 @@ export default function PaymentPage() {
     }
   }
 
-  async function copyRemaining() {
+  async function copyRemaining(value?: string) {
     if (!data) return;
+    const pureAmount = value ?? displayAmount;
     try {
-      await navigator.clipboard.writeText(`${displayAmount} ${currency}`);
+      await navigator.clipboard.writeText(pureAmount);
       setCopiedRemaining(true);
       setTimeout(() => setCopiedRemaining(false), 2000);
       toast.success("Amount copied");
@@ -275,7 +276,7 @@ export default function PaymentPage() {
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        onClick={copyRemaining}
+                        onClick={() => copyRemaining(displayAmount)}
                         className="mx-auto flex cursor-pointer items-center justify-center gap-2 text-2xl font-extrabold text-primary transition-colors hover:text-primary/80 sm:text-3xl"
                       >
                         <span className="font-mono">{displayAmount}</span>
@@ -393,7 +394,7 @@ export default function PaymentPage() {
 
                 <button
                   type="button"
-                  onClick={copyRemaining}
+                  onClick={() => copyRemaining(remainingNumericStr)}
                   className="mx-auto mt-4 flex items-center justify-center gap-2 text-2xl font-extrabold text-red-500 transition-colors hover:text-red-400 sm:text-3xl"
                   title="Click to copy"
                 >

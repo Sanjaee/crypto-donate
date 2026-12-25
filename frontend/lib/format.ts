@@ -24,6 +24,16 @@ export function usdToCents(usdInput: string | number): number {
   return Math.round(parsed * 100);
 }
 
+// Strips letters, currency labels (e.g. "$25.00 USD" -> "25.00"), and extra dots.
+export function sanitizeDecimalInput(raw: string, maxDecimals = 2): string {
+  const normalized = raw.replace(/,/g, ".").replace(/[^0-9.]/g, "");
+  const dotIdx = normalized.indexOf(".");
+  if (dotIdx === -1) return normalized;
+  const intPart = normalized.slice(0, dotIdx);
+  const fracPart = normalized.slice(dotIdx + 1).replace(/\./g, "").slice(0, maxDecimals);
+  return `${intPart}.${fracPart}`;
+}
+
 // Preserves exact decimal strings returned by Zacrypt; falls back to currency-appropriate precision.
 export function formatCryptoString(
   amount: string | number | null | undefined,

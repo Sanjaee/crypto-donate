@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
 import { ApiError, publicApi } from "@/lib/api";
-import { formatUSD, formatUSDValue, usdToCents } from "@/lib/format";
+import { formatUSD, formatUSDValue, sanitizeDecimalInput, usdToCents } from "@/lib/format";
 import type { CryptoCurrency, PublicProfile } from "@/types";
 import { Button } from "@/components/ui/button";
 import {
@@ -127,9 +127,9 @@ export default function DonatePage() {
   }
 
   function handleAmountChange(val: string) {
-    if (!/^[0-9]*[.,]?[0-9]{0,2}$/.test(val)) return;
-    setAmountInput(val);
-    setAmount(usdToCents(val));
+    const cleaned = sanitizeDecimalInput(val, 2);
+    setAmountInput(cleaned);
+    setAmount(usdToCents(cleaned));
   }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -293,6 +293,24 @@ export default function DonatePage() {
                       USD
                     </span>
                   </div>
+                  {(() => {
+                    const secPerUsd =
+                      profile.defaultDuration && profile.defaultDuration > 0
+                        ? profile.defaultDuration
+                        : 10;
+                    const calcSec = Math.min(
+                      3600,
+                      Math.max(
+                        secPerUsd,
+                        Math.floor((amount * secPerUsd) / 100),
+                      ),
+                    );
+                    return (
+                      <p className="mt-1.5 text-xs text-muted-foreground">
+                        Media duration: ~{calcSec}s ($1 = {secPerUsd}s)
+                      </p>
+                    );
+                  })()}
                 </div>
               </div>
 

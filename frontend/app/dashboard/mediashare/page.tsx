@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { clientApi } from "@/lib/api";
-import { usdToCents, formatUSD, formatUSDValue } from "@/lib/format";
+import { usdToCents, formatUSD, formatUSDValue, sanitizeDecimalInput } from "@/lib/format";
 import type { StreamSetting } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -186,8 +186,7 @@ export default function TipChainPage() {
                 inputMode="decimal"
                 value={minInput}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  if (!/^[0-9]*[.,]?[0-9]{0,2}$/.test(val)) return;
+                  const val = sanitizeDecimalInput(e.target.value, 2);
                   setMinInput(val);
                   setSetting({
                     ...setting,
@@ -206,7 +205,7 @@ export default function TipChainPage() {
               </p>
             </div>
             <div className="space-y-1.5">
-              <Label>Display Duration (seconds)</Label>
+              <Label>Display Duration per $1 USD (seconds)</Label>
               <Input
                 type="number"
                 min={3}
@@ -215,6 +214,15 @@ export default function TipChainPage() {
                   setSetting({ ...setting, defaultDuration: Number(e.target.value) })
                 }
               />
+              {(() => {
+                const sec =
+                  setting.defaultDuration > 0 ? setting.defaultDuration : 10;
+                return (
+                  <p className="text-xs text-muted-foreground">
+                    Auto-multiplies by donation amount: $1 = {Math.min(3600, sec)}s · $5 = {Math.min(3600, sec * 5)}s · $25 = {Math.min(3600, sec * 25)}s (overridden only if Duration Tiers are set).
+                  </p>
+                );
+              })()}
             </div>
           </div>
 
@@ -248,8 +256,7 @@ export default function TipChainPage() {
                     inputMode="decimal"
                     value={tierInputs[index] ?? formatUSDValue(tier.amount)}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      if (!/^[0-9]*[.,]?[0-9]{0,2}$/.test(val)) return;
+                      const val = sanitizeDecimalInput(e.target.value, 2);
                       setTierInputs((prev) => {
                         const next = [...prev];
                         next[index] = val;

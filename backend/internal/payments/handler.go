@@ -427,6 +427,62 @@ func (h *Handler) WebhookCrypto(c *gin.Context) {
 	util.OK(c, gin.H{"status": "ok"})
 }
 
+const (
+	defaultDurationPerUSD = 10
+	minMediaDurationSec   = 3
+	maxMediaDurationSec   = 3600
+)
+
+// computeMediaDuration scales media duration proportionally to donation amount in USD cents:
+// $1.00 (100 cents) plays for setting.DefaultDuration seconds (default 10s), e.g. $25 = 250s,
+// capped at 3600s. Custom DonationTiers override the scaled duration when matched.
+func computeMediaDuration(amountCents int64, setting *models.StreamSetting) int {
+	baseSec := defaultDurationPerUSD
+	if setting != nil && setting.DefaultDuration > 0 {
+		baseSec = setting.DefaultDuration
+	}
+
+	dur := int64(baseSec)
+	if amountCents > 0 {
+		scaled := (amountCents * int64(baseSec)) / 100
+		if scaled > dur {
+			dur = scaled
+		}
+	}
+	if dur > maxMediaDurationSec {
+		dur = maxMediaDurationSec
+	}
+
+	if setting != nil && len(setting.DonationTiers) > 0 &&
+		string(setting.DonationTiers) != "[]" && string(setting.DonationTiers) != "null" {
+		var tiers []struct {
+			Amount   int64 `json:"amount"`
+			Duration int   `json:"duration"`
+		}
+		if err := json.Unmarshal(setting.DonationTiers, &tiers); err == nil {
+			var bestDuration int
+			var maxMatchedAmount int64 = -1
+			for _, t := range tiers {
+				if amountCents >= t.Amount && t.Duration > 0 && t.Amount > maxMatchedAmount {
+					maxMatchedAmount = t.Amount
+					bestDuration = t.Duration
+				}
+			}
+			if bestDuration > 0 {
+				dur = int64(bestDuration)
+				if dur > maxMediaDurationSec {
+					dur = maxMediaDurationSec
+				}
+			}
+		}
+	}
+
+	if dur < minMediaDurationSec {
+		dur = minMediaDurationSec
+	}
+	return int(dur)
+}
+
 // settle marks payment/donation PAID, credits wallet (ledger),
 // and queues media atomically.
 func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error {
@@ -485,37 +541,16 @@ func (h *Handler) settle(p models.PaymentTransaction, info settlementInfo) error
 			MediaType:  donation.MediaType,
 			MediaURL:   donation.MediaURL,
 			Status:     models.MediaStatusQueued,
-			Duration:   10,
+			Duration:   computeMediaDuration(donation.Amount, nil),
 		}
 		var setting models.StreamSetting
 		if err := tx.Where("user_id = ?", donation.UserID).First(&setting).Error; err == nil {
-			if setting.DefaultDuration > 0 {
-				media.Duration = setting.DefaultDuration
-			}
-			if len(setting.DonationTiers) > 0 && string(setting.DonationTiers) != "[]" && string(setting.DonationTiers) != "null" {
-				var tiers []struct {
-					Amount   int64 `json:"amount"`
-					Duration int   `json:"duration"`
-				}
-				if err := json.Unmarshal(setting.DonationTiers, &tiers); err == nil {
-					var bestDuration int
-					var maxMatchedAmount int64 = -1
-					for _, t := range tiers {
-						if donation.Amount >= t.Amount && t.Amount > maxMatchedAmount {
-							maxMatchedAmount = t.Amount
-							bestDuration = t.Duration
-						}
-					}
-					if bestDuration > 0 {
-						media.Duration = bestDuration
-					}
-				}
-			}
+			media.Duration = computeMediaDuration(donation.Amount, &setting)
 		}
 		if err := tx.Create(media).Error; err != nil {
 			return err
 		}
-		slog.Info("media.queued", "media_id", media.ID, "donation_id", donation.ID)
+		slog.Info("media.queued", "media_id", media.ID, "donation_id", donation.ID, "duration", media.Duration)
 
 		if h.Hub != nil {
 			h.Hub.Notify(donation.UserID, []byte(`{"type":"media"}`))

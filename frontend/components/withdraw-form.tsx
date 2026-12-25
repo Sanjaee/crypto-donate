@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { clientApi, publicApi } from "@/lib/api";
-import { formatUSD, formatUSDValue, usdToCents } from "@/lib/format";
+import { formatUSD, formatUSDValue, sanitizeDecimalInput, usdToCents } from "@/lib/format";
 import type { CryptoCurrency, Withdrawal } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -86,9 +86,9 @@ export default function WithdrawForm() {
   }, [amount]);
 
   function handleAmountChange(val: string) {
-    if (!/^[0-9]*[.,]?[0-9]{0,2}$/.test(val)) return;
-    setAmountInput(val);
-    setAmount(usdToCents(val));
+    const cleaned = sanitizeDecimalInput(val, 2);
+    setAmountInput(cleaned);
+    setAmount(usdToCents(cleaned));
   }
 
   function openConfirm(e: React.FormEvent<HTMLFormElement>) {
